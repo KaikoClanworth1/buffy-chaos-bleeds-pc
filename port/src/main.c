@@ -258,8 +258,7 @@ static void dump_guest_regs_memory(void)
 
     for (r = 0; r < 7; r++) {
         uint32_t base = (vals[r] & ~0xFu) - 0x20;
-        if (vals[r] < 0x10000 || (vals[r] >= 0x04000000 && vals[r] < 0x80000000)
-                || vals[r] >= 0x84000000)
+        if (vals[r] < 0x10000 || !xbox_GuestReadable(base, 0x60))
             continue;
         fprintf(stderr, "  mem @%s=0x%08X:\n", names[r], vals[r]);
         for (i = 0; i < 0x60; i += 16) {
@@ -282,6 +281,12 @@ int  xbox_VideoIsPlaying(void) { return 0; }
 static LONG CALLBACK veh_handler(PEXCEPTION_POINTERS ep)
 {
 #if defined(_WIN32) /* guard */
+    /* The first touch of a megabyte of the engine's heaps: they are address
+     * space until used (buffy_memory.c), and this is where one becomes
+     * memory. Not a crash: the instruction runs again. */
+    if (ep->ExceptionRecord->ExceptionCode == EXCEPTION_ACCESS_VIOLATION
+            && xbox_ContiguousFault((const void *)ep->ExceptionRecord->ExceptionInformation[1]))
+        return EXCEPTION_CONTINUE_EXECUTION;
     {
         LONG w = watch_handle(ep);
         if (w != EXCEPTION_CONTINUE_SEARCH)
@@ -407,11 +412,11 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
         }
     }
 
-    /* Audio: no emulated sound chip. DirectSound is replaced whole
-     * (buffy_dsound.c: DirectSoundCreate, CommitDeferredSettings,
-     * DownloadEffectsImage and every buffer call), so nothing reaches the
-     * MCPX APU, the AC'97 codec or the DSP mailbox; the emulated APU and its
-     * register traps (RECOMP_AC97_READY, RECOMP_APU_DSP_ACK) stay off. */
+    /* Audio: no sound chip. DirectSound is replaced whole (buffy_dsound.c:
+     * DirectSoundCreate, CommitDeferredSettings, DownloadEffectsImage and
+     * every buffer call), so nothing reaches the MCPX APU, the AC'97 codec or
+     * the DSP mailbox -- and none of them is in the build. Nor is a USB
+     * controller: pads are answered at the Xbox input API (buffy_input.c). */
     /* GPU: none to emulate. The game draws through the native renderer
      * (buffy_native.c), and the Xbox D3D library runs in its own no-GPU mode
      * (D3D__NullHardware, set below): the pushbuffer it still writes is
@@ -422,24 +427,11 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
     _putenv("RECOMP_VBLANK=0");
     _putenv("RECOMP_NV2A_ACK=0");
     /* Memory as a PC program has it: the game's 4 GB address space is one
-     * block the system places (xbox_memory_layout.c), without the Xbox's
-     * hardware aliases -- RAM repeated every 64 MB (the memory bus wrap) and
-     * the GPU's tiled view of it at 0xF0000000. The game uses neither (the
-     * story, co-op, movies and all three renderers run without them); set
-     * RECOMP_NO_MIRRORS=0 / RECOMP_NO_TILED=0 to bring one back. */
-    if (!getenv("RECOMP_NO_MIRRORS"))
-        _putenv("RECOMP_NO_MIRRORS=1");
-    if (!getenv("RECOMP_NO_TILED"))
-        _putenv("RECOMP_NO_TILED=1");
-    /* Nor the Xbox's other device blocks: the MCPX (audio, USB, network --
-     * DirectSound, controllers and saves are answered above it) and the
-     * BIOS flash. RECOMP_NO_MCPX=0 / RECOMP_NO_FLASH=0 bring one back. */
-    if (!getenv("RECOMP_NO_MCPX"))
-        _putenv("RECOMP_NO_MCPX=1");
-    if (!getenv("RECOMP_NO_FLASH"))
-        _putenv("RECOMP_NO_FLASH=1");
-    /* RECOMP_USB (the OHCI/USB wire model) stays opt-in: controllers are
-     * answered at the XAPI level in buffy_input.c. */
+     * block the system places (xbox_memory_layout.c), committed as it is
+     * used, with none of the Xbox's hardware in it but the GPU's register
+     * block -- no RAM repeated every 64 MB (the memory bus wrap), no tiled
+     * view of it at 0xF0000000, no MCPX device block, no BIOS flash. How much
+     * of it the game is given: buffy_memory.c. */
     /* The game window (presents the flipped surface). Test harnesses set
      * BUFFY_NO_WINDOW to stay headless. */
     /* The game window comes from the GPU layer (Vulkan or Direct3D 11). */
@@ -478,8 +470,8 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
     /* Step 2: Initialize Xbox memory layout */
     printf("Initializing Xbox memory layout...\n");
     {
-        void buffy_coop_memory_early(void);
-        buffy_coop_memory_early();  /* story co-op: a 128 MB contiguous window */
+        void buffy_memory_early(void);
+        buffy_memory_early();       /* the contiguous arena's size (buffy_memory.c) */
     }
     if (!xbox_MemoryLayoutInit(xbe_data, xbe_size)) {
         MessageBoxA(NULL, "Failed to initialize Xbox memory layout.\n"
@@ -497,8 +489,8 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
      * a GPU (buffy_gpuwait.c). */
     *(volatile uint32_t *)((uintptr_t)g_xbox_mem_offset + 0x145030u) = 1;
     {
-        void buffy_coop_memory_patch(void);
-        buffy_coop_memory_patch();  /* ...and a bigger game heap in it */
+        void buffy_memory_patch(void);
+        buffy_memory_patch();       /* ...and the engine's heaps, above it */
     }
 
     /* Step 3: Initialize Xbox kernel */

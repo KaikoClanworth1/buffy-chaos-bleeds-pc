@@ -332,6 +332,10 @@ void D3DDevice_Swap_0013A070(void)
     }
     buffy_settings_frame();                 /* widescreen flags, 16:9 or 4:3 frame */
     buffy_mods_frame();
+    {
+        void buffy_memory_frame(void);
+        buffy_memory_frame();       /* (BUFFY_MEMSTATS: the heaps, every 10 s) */
+    }
     pace_60hz();
     {
         /* (testing) BUFFY_HITCH_LOG=1: each frame over 30 ms, and when */

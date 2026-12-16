@@ -63,6 +63,7 @@ set(GAME_SOURCES
     src/buffy_menu.c
     src/buffy_gpuwait.c
     src/buffy_mods.c
+    src/buffy_memory.c
     src/buffy_sfxtrace.c
     src/buffy_export.c
     src/buffy_import.c

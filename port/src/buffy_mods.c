@@ -1095,52 +1095,10 @@ void buffy_mods_frame(void)
     }
 }
 
-/* ── memory for joining ───────────────────────────────────────────────────
- *
- * Player 2 picks a character on the multiplayer Character Select, which lives
- * in the front end's files (0x01000116: the book, portraits, its scripts --
- * about 8.4 MB) and a level has no room for on a retail Xbox's 64 MB. So with
- * story co-op on, the Xbox is given a development kit's 128 MB of contiguous
- * memory and the game's main heap (38 MB, sized by the word at 0x1B7F84,
- * read once at boot) grows by COOP_EXTRA_HEAP. */
-#define COOP_EXTRA_HEAP (24u * 1024u * 1024u)
-void xbox_SetContigSize(uint32_t bytes);
-
-/* Given always now (not only with the co-op mods): a PC has the memory, and
- * a bigger heap keeps more of a level loaded. 128 MB is the most the Xbox GPU
- * can address, so it is also the ceiling. BUFFY_NO_HEAP_PATCH: retail 64 MB. */
-static int big_memory(void)
-{
-    return !getenv("BUFFY_NO_HEAP_PATCH");
-}
-
-void buffy_coop_memory_early(void)
-{
-    if (big_memory())
-        xbox_SetContigSize(128u * 1024u * 1024u);
-}
-
-void buffy_coop_memory_patch(void)
-{
-    if (!big_memory())
-        return;
-    fprintf(stderr, "[MODS] memory: main heap %u MB -> %u MB\n", MEM32(0x1B7F84) >> 20,
-            (MEM32(0x1B7F84) + COOP_EXTRA_HEAP) >> 20);
-    MEM32(0x1B7F84) += COOP_EXTRA_HEAP;
-}
-
-/* void *XPhysicalAlloc(size, physical address or -1, alignment, protect) --
- * wrapped. The grown heap goes above the retail 64 MB (physical 0x04000000,
- * VA 0x84000000), so everything allocated after it -- the GPU's push buffer
- * and surfaces -- stays where a 64 MB console would put it. */
-void XPhysicalAlloc_0012A2AC_orig(void);
-void XPhysicalAlloc_0012A2AC(void)
-{
-    if (big_memory() && MEM32(g_esp + 4) == 0x2600000u + COOP_EXTRA_HEAP
-            && MEM32(g_esp + 8) == 0xFFFFFFFFu)
-        MEM32(g_esp + 8) = 0x04000000u;
-    XPhysicalAlloc_0012A2AC_orig();
-}
+/* (Memory for joining: player 2 picks a character on the multiplayer
+ * Character Select, which lives in the front end's files -- about 8.4 MB a
+ * level has no room for in the console's heaps. The heaps are far larger
+ * here for everyone: buffy_memory.c.) */
 
 /* ── two screens ──────────────────────────────────────────────────────────
  *
@@ -4989,10 +4947,11 @@ void XTrigger_Active_Suspend_Suspend_DoUpdate_0009B2A0(void)
 static struct { uint32_t who, at; } s_near[NEAR_SLOTS];     /* who asked -> 0 player 1, 1 player 2 */
 static int s_env_no_nearest = -1;
 
-/* A guest address that may be read (the heaps: low memory and 0x80000000+). */
+/* A guest address that may be read (committed memory: the heaps). */
+int xbox_GuestReadable(uint32_t va, uint32_t bytes);
 static int guest_ok(uint32_t a)
 {
-    return (a >= 0x10000u && a < 0x08000000u) || (a >= 0x80000000u && a < 0x88000000u);
+    return a >= 0x10000u && xbox_GuestReadable(a, 0x200);
 }
 
 static float dist2_items(uint32_t a, uint32_t b)

@@ -393,11 +393,38 @@ typedef VOID (__stdcall *PXBOX_SYSTEM_ROUTINE)(PVOID StartContext);
  * MmClaimGpuInstanceMemory reports GPU instance memory at its top. Shared so
  * the layout and the bridges cannot disagree about where it is. */
 #define XBOX_CONTIG_BASE 0x80000000u
-/* 64 MB (retail) unless the title asks for more with xbox_SetContigSize
- * before xbox_MemoryLayoutInit -- a 128 MB development kit's worth. */
+/* The arena MmAllocateContiguousMemory allocates from: 64 MB (retail) unless
+ * the title asks for more with xbox_SetContigSize before
+ * xbox_MemoryLayoutInit. GPU instance memory is at its top. */
 extern uint32_t g_xbox_contig_size;
 void xbox_SetContigSize(uint32_t bytes);
 #define XBOX_CONTIG_SIZE (g_xbox_contig_size)
+/* The address space behind it: everything from XBOX_CONTIG_BASE to the GPU
+ * registers at 0xFD000000 (2000 MB). Only reserved; a title that asks for a
+ * block at a physical address of its own choosing (MmAllocateContiguousMemoryEx
+ * with lowest == the address) may place it anywhere in here, above the arena
+ * too, and it is committed then. */
+#define XBOX_CONTIG_WINDOW 0x7D000000u
+/* A block at a physical address the caller chose: committed, zeroed, kept out
+ * of the arena's way. 0 when it does not fit or the host has no memory. */
+int xbox_ContiguousPin(uint32_t phys, uint32_t size);
+/* The same without the memory, for a block far larger than what will be used
+ * of it: committed a megabyte at a time, as asked (xbox_ContiguousCommit) or
+ * on first touch -- the fault handler calls xbox_ContiguousFault with the
+ * faulting host address, and 1 means "run the instruction again". */
+int xbox_ContiguousClaim(uint32_t phys, uint32_t size);
+int xbox_ContiguousCommit(uint32_t phys, uint32_t size);
+int xbox_ContiguousFault(const void *host_address);
+/* Give back a block from xbox_ContiguousAlloc or xbox_ContiguousPin (its
+ * guest address). 0 when the address is neither. */
+int xbox_ContiguousFree(uint32_t va);
+/* Its size, or 0. */
+uint32_t xbox_ContiguousBlockSize(uint32_t va);
+/* Bytes of the window committed so far, and bytes of the arena in use. */
+uint64_t xbox_ContiguousCommittedBytes(void);
+uint32_t xbox_ContiguousUsedBytes(void);
+/* May `bytes` at guest address `va` be read (is it committed memory)? */
+int xbox_GuestReadable(uint32_t va, uint32_t bytes);
 
 /* Default GPU instance size, used when a caller asks to claim everything. */
 #define XBOX_GPU_INSTANCE_DEFAULT (128u * 1024u)

@@ -7,16 +7,17 @@
  * per game. Section addresses are parsed dynamically from the XBE header
  * at runtime, so this module works with ANY Xbox game.
  *
- * On Windows, we:
- * 1. Create a 64MB file mapping (CreateFileMapping)
- * 2. Map the base view + 28 mirror views at 64MB intervals
- * 3. Parse the XBE section table and copy sections to their Xbox VAs
- * 4. Set up simulated stack, heap, TIB, and kernel data area
+ * On the host, we:
+ * 1. Reserve the guest's address space as one block (guest address 0 at its
+ *    start) and commit the console's 64 MB of low memory in it
+ * 2. Parse the XBE section table and copy sections to their Xbox VAs
+ * 3. Set up simulated stack, heap, TIB, and kernel data area
  *
- * The mirror views ensure Xbox RAM wrapping works correctly: the Xbox
- * memory controller uses a 26-bit address bus, so ALL addresses wrap
- * modulo 64MB. File mapping views backed by the same section give us
- * true aliases where writes at one address are visible at all mirrors.
+ * Memory beyond that is committed as the title is given it: the kernel's
+ * heap grows upward from low memory (to XBOX_LOW_LIMIT), and contiguous
+ * memory comes from the window at 0x80000000. Nothing is mapped twice: the
+ * console's RAM mirrors (its 26-bit bus wrap) and the GPU's tiled view of RAM
+ * at 0xF0000000 are not modelled.
  */
 
 #ifndef XBOX_MEMORY_LAYOUT_H
@@ -48,40 +49,19 @@ extern "C" {
 #define XBOX_DEVKIT_RAM         (128 * 1024 * 1024) /* 128 MB (debug kit) */
 #define XBOX_GPU_RESERVED       (4 * 1024 * 1024)   /* ~4 MB for GPU */
 
-/* Actual mapped RAM for this run. Defaults to XBOX_TOTAL_RAM; a title with a
- * devkit build calls xbox_SetTotalRam(XBOX_DEVKIT_RAM) before init. Heap top and
- * mirror stride derive from this, not from the compile-time constant. */
+/* Low memory committed from the start. Defaults to XBOX_TOTAL_RAM; a title
+ * with a devkit build calls xbox_SetTotalRam(XBOX_DEVKIT_RAM) before init. */
 extern size_t g_xbox_total_ram;
 
-/* How much guest address space to map, when that must exceed RAM.
- *
- * These are not the same quantity and conflating them is a bug. RAM is what
- * the console has and what the heap is carved out of; the mapped range is how
- * much guest address space is backed by distinct host pages. The runtime
- * mirrors RAM at intervals of the mapped size, because a real Xbox wraps
- * addresses on a 26-bit bus -- so anything a title allocates above the mapped
- * range silently shares storage with low memory.
- *
- * Half-Life 2 needs this: its allocator sub-allocates past the top of RAM, and
- * at 64 MB its first commit past the boundary (0x04F80000) aliases the base of
- * the live heap (0x00F80000). A CUtlRBTree element array landed at 0x0CB80000,
- * aliasing 0x00B80000, and its links were overwritten between one insert and
- * the next search.
- *
- * Raising g_xbox_total_ram instead does not work: the heap top and anything
- * the guest is told about memory derive from that, so the title sizes itself
- * differently and faults during CRT init. Growing only the mapping leaves both
- * alone.
- *
- * Zero means "same as RAM", which is the existing behaviour for every title
- * that does not ask. Set before xbox_MemoryLayoutInit(). */
+/* The same, when a title wants more of it there from the start than it is
+ * told the console has (it sub-allocates past the top of RAM without asking
+ * the kernel). Zero means "same as RAM". Set before xbox_MemoryLayoutInit().
+ * Either way the kernel's heap commits more as it grows. */
 extern size_t g_xbox_map_size;
 void xbox_SetMapSize(size_t bytes);
 
-/* Carve a pure address-space reservation from the mapped range above RAM.
- * Returns 0 if the mapping is no larger than RAM, or if it is exhausted.
- * See the implementation for why reservations must not come from the heap. */
-uint32_t xbox_ReserveAlloc(uint32_t size, uint32_t align);
+/* Low memory (the image, the stack, the kernel's heap) may grow to here. */
+#define XBOX_LOW_LIMIT 0x80000000u
 
 /* Bounds of the guest's executable sections, derived from the XBE at load.
  *
@@ -216,7 +196,7 @@ ptrdiff_t xbox_GetMemoryOffset(void);
 /* Bytes of guest address space mapped, for bounds-checking a guest pointer
  * that came out of guest memory rather than from this side. */
 size_t xbox_GetMappedSize(void);
-void xbox_ProtectMirrorsForDebug(void);
+
 
 /* Dump the guest call stack and abort if the title has not exited within
  * RECOMP_WATCHDOG_SECS seconds. Call from the thread that runs guest code;
@@ -409,39 +389,12 @@ extern RECOMP_TLS uint32_t g_fs_base;
 /** Base VA of the dynamic heap area (above stack). */
 #define XBOX_HEAP_BASE      (XBOX_STACK_BASE + XBOX_STACK_SIZE)  /* 0x00F80000 */
 
-/** Exclusive top of the dynamic heap: the end of RAM for this run. Runtime,
- *  not a macro, because RAM size is now configurable (retail 64 MB vs devkit
- *  128 MB). The total mapped region (data + stack + heap) equals RAM so the
- *  engine's memory probing stops at the correct boundary. */
-/* The heap runs to the end of the *mapped* range, not the end of RAM.
- *
- * When a title maps more address space than it has RAM, a large
- * MEM_RESERVE has to come from somewhere. Carving it out of a separate
- * arena above the heap looked tidy and was wrong: the guest CRT's own
- * bookkeeping never learns about that region, so realloc's block lookup
- * fails for a pointer in it and the copy is skipped -- a grown buffer
- * comes back empty with the old one still intact. Half-Life 2 loses a
- * 129-node CUtlRBTree that way, and the tree then self-cycles.
- *
- * Letting the ordinary heap serve the whole mapped range keeps every
- * allocation inside one allocator the guest already understands.
- */
-#define XBOX_HEAP_TOP       ((uint32_t)(g_xbox_map_size ? g_xbox_map_size \
-                                                        : g_xbox_total_ram))
-
-/** No static mirror/guard region. RAM mirror is handled via file mapping
- *  views that alias the same physical pages as the base 64 MB region. */
-#define XBOX_MIRROR_SIZE    0
-#define XBOX_GUARD_SIZE     0
-
-/** Number of 64 MB mirror views to pre-map (covers 1.75 GB of address space). */
-#define XBOX_NUM_MIRRORS    28
-
-/* Tiled / write-combined aperture. The NV2A shows physical RAM again here, and
- * titles render through it: physical page P is at XBOX_TILED_BASE + P. Aliases
- * the RAM mapping rather than getting its own storage, because a title writes a
- * surface through the tiled address and reads it back through the normal one. */
-#define XBOX_TILED_BASE     0xF0000000u
+/** Exclusive top of the dynamic heap: the top of low memory. The heap is
+ *  committed as it grows (the console's own RAM size is there from the
+ *  start), so its ceiling is the address space, not a RAM size. One heap
+ *  serves every request -- reservations too -- so each allocation stays
+ *  inside the one allocator the guest's own bookkeeping understands. */
+#define XBOX_HEAP_TOP       XBOX_LOW_LIMIT
 
 /**
  * Allocate from the Xbox heap. Returns an Xbox VA, or 0 on failure.
@@ -462,13 +415,6 @@ void xbox_HeapFree(uint32_t xbox_va);
  * the translated address describes the whole guest mapping.
  */
 uint32_t xbox_HeapBlockSize(uint32_t xbox_va);
-
-/**
- * Get the file mapping handle for the Xbox memory region.
- * Used by the VEH handler to map additional mirror views on demand.
- * Returns NULL if file mapping is not available.
- */
-HANDLE xbox_GetMappingHandle(void);
 
 #ifdef __cplusplus
 }

@@ -72,31 +72,134 @@ void xbox_SetMapSize(size_t bytes)
     g_xbox_map_size = bytes;
 }
 
-/* File mapping handle for the Xbox memory region.
- * Using CreateFileMapping + MapViewOfFileEx allows mirror views to alias
- * the same physical pages as the base region, so writes to mirror addresses
- * (which wrap modulo 64 MB on real Xbox hardware) correctly modify the
- * underlying data. */
-static HANDLE g_mapping_handle = NULL;
 
-/* Mirror view pointers for cleanup */
-static void *g_mirror_views[XBOX_NUM_MIRRORS] = {0};
-
-/* The base view and its 28 mirrors occupy one contiguous span. Reserving that
- * span up front is what makes the mirrors placeable at all: each one sits at
- * base + N * 64 MB, and on a host that chose the base for us, those addresses
- * run through whatever the loader already owns. Placing them one at a time
- * means ~3 of 28 collide, and *which* three changes with ASLR. Claiming the
- * whole range first, then carving views out of ground we hold, removes the
- * question. */
-static void *g_span_base = NULL;
-static size_t g_span_size = 0;
-static void *g_tiled_view = NULL;
+/* The guest's address space is one reservation the host places: guest address
+ * 0 at its start, up to the GPU registers at 0xFD000000. Reserving costs
+ * nothing; memory is committed inside it as the guest is given it --
+ *
+ *   0x00000000  low memory: the image, the stack, the kernel's heap. The
+ *               first g_xbox_total_ram bytes are there from the start, and
+ *               xbox_HeapAlloc commits more as it grows, up to XBOX_LOW_LIMIT.
+ *   0x80000000  the contiguous window (below): committed a megabyte at a
+ *               time as MmAllocateContiguousMemory hands it out.
+ *
+ * There are no aliases: the console's RAM mirrors (the 64 MB bus wrap) and
+ * the GPU's tiled view at 0xF0000000 were second views of the same pages,
+ * which is why this used to be a file mapping. */
+static void *g_reserve_base = NULL;
 
 /* Contiguous / physical memory window (see MemoryLayoutInit).
- * XBOX_CONTIG_BASE / XBOX_CONTIG_SIZE come from kernel.h - the bridges need
- * the same numbers for MmClaimGpuInstanceMemory. */
+ * XBOX_CONTIG_BASE / XBOX_CONTIG_SIZE / XBOX_CONTIG_WINDOW come from
+ * kernel.h - the bridges need the same numbers. */
 static void *g_contig_memory = NULL;
+
+#define XMEM_CHUNK_SHIFT 20                                  /* commit granule: 1 MB */
+#define XMEM_CHUNK       (1u << XMEM_CHUNK_SHIFT)
+static uint8_t g_contig_committed[XBOX_CONTIG_WINDOW >> XMEM_CHUNK_SHIFT];
+static uint64_t g_contig_committed_bytes;
+
+/* One lock for the allocators below. They were unlocked while only the game
+ * thread allocated; a free list is less forgiving than a bump pointer. */
+static volatile LONG g_xmem_lock;
+static void xmem_lock(void)
+{
+    while (InterlockedExchange(&g_xmem_lock, 1))
+        Sleep(0);
+}
+static void xmem_unlock(void)
+{
+    InterlockedExchange(&g_xmem_lock, 0);
+}
+
+/* Commit physical [lo, hi) of the contiguous window. Memory committed for
+ * the first time is zero already; `zero` clears the part that was there
+ * before (a reused block). Returns 0 when the host has no memory to give. */
+/* Give back the whole megabytes inside physical [lo, hi). */
+static void contig_decommit(uint32_t lo, uint32_t hi)
+{
+    uint32_t c;
+
+    for (c = (lo + XMEM_CHUNK - 1) >> XMEM_CHUNK_SHIFT; c < (hi >> XMEM_CHUNK_SHIFT); c++) {
+        if (g_contig_committed[c] == 1
+                && VirtualFree((char *)g_contig_memory + (c << XMEM_CHUNK_SHIFT), XMEM_CHUNK, MEM_DECOMMIT)) {
+            g_contig_committed[c] = 3;               /* was in use: not known to be zero */
+            g_contig_committed_bytes -= XMEM_CHUNK;
+        }
+    }
+}
+
+static int contig_commit(uint32_t lo, uint32_t hi, int zero)
+{
+    uint32_t c, first = lo >> XMEM_CHUNK_SHIFT;
+
+    if (!g_contig_memory || hi < lo || hi > XBOX_CONTIG_WINDOW)
+        return 0;
+    for (c = first; c < ((hi + XMEM_CHUNK - 1) >> XMEM_CHUNK_SHIFT); c++) {
+        uint32_t c_lo = c << XMEM_CHUNK_SHIFT, c_hi = c_lo + XMEM_CHUNK;
+        if (g_contig_committed[c] != 1) {
+            int was_used = g_contig_committed[c] == 3;
+            if (!VirtualAlloc((char *)g_contig_memory + c_lo, XMEM_CHUNK, MEM_COMMIT, PAGE_READWRITE)) {
+                /* None of it, then: what this call committed goes back. (A
+                 * megabyte that was there before holds someone's memory.) */
+                while (c-- > first)
+                    if (g_contig_committed[c] == 2) {
+                        VirtualFree((char *)g_contig_memory + (c << XMEM_CHUNK_SHIFT), XMEM_CHUNK, MEM_DECOMMIT);
+                        g_contig_committed[c] = 0;
+                        g_contig_committed_bytes -= XMEM_CHUNK;
+                    }
+                return 0;
+            }
+            g_contig_committed[c] = 2;                   /* by this call */
+            if (was_used)                                /* (a host whose decommit keeps the bytes) */
+                memset((char *)g_contig_memory + c_lo, 0, XMEM_CHUNK);
+            g_contig_committed_bytes += XMEM_CHUNK;
+        } else if (zero) {
+            uint32_t a = lo > c_lo ? lo : c_lo, b = hi < c_hi ? hi : c_hi;
+            memset((char *)g_contig_memory + a, 0, b - a);
+        }
+    }
+    for (c = first; c < ((hi + XMEM_CHUNK - 1) >> XMEM_CHUNK_SHIFT); c++)
+        g_contig_committed[c] = 1;
+    return 1;
+}
+
+static void contig_arena_init(void);
+
+/* Low memory beyond what is committed, for a heap that has grown past it. */
+static int low_commit(uint32_t upto)
+{
+    size_t want = ((size_t)upto + XMEM_CHUNK - 1) & ~(size_t)(XMEM_CHUNK - 1);
+
+    if (want <= g_memory_size)
+        return 1;
+    if (!g_reserve_base || want > XBOX_LOW_LIMIT)
+        return 0;
+    if (!VirtualAlloc((char *)g_reserve_base + g_memory_size, want - g_memory_size, MEM_COMMIT, PAGE_READWRITE))
+        return 0;
+    g_memory_size = want;
+    return 1;
+}
+
+/* May `bytes` at guest address `va` be read? For host code following a
+ * pointer it found in guest memory: reserved address space that was never
+ * committed faults like any bad pointer. */
+int xbox_GuestReadable(uint32_t va, uint32_t bytes)
+{
+    uint64_t end = (uint64_t)va + bytes;
+
+    if (!g_memory_base || va < XBOX_TIB_MAIN)
+        return 0;
+    if (end <= g_memory_size)
+        return 1;
+    if (va >= XBOX_CONTIG_BASE && end <= (uint64_t)XBOX_CONTIG_BASE + XBOX_CONTIG_WINDOW && g_contig_memory) {
+        uint32_t c, lo = va - XBOX_CONTIG_BASE, hi = (uint32_t)(end - XBOX_CONTIG_BASE);
+        for (c = lo >> XMEM_CHUNK_SHIFT; c <= ((hi - 1) >> XMEM_CHUNK_SHIFT); c++)
+            if (g_contig_committed[c] != 1)
+                return 0;
+        return 1;
+    }
+    return 0;
+}
 
 /* NV2A GPU register aperture (see MemoryLayoutInit). Backed as plain RAM so
  * that D3D8 code linked into the title can poke it without faulting. */
@@ -105,47 +208,6 @@ static void *g_contig_memory = NULL;
 static void *g_nv2a_memory = NULL;
 static int s_nv2a_trace_log;
 
-/* MCPX southbridge register span: APU 0xFE800000 through NIC 0xFEF00000. */
-#define XBOX_MCPX_BASE 0xFE800000u
-#define XBOX_MCPX_SIZE (8u * 1024u * 1024u)
-static void *g_mcpx_memory = NULL;
-
-/* Flash ROM. The console's 256 KB flash is mirrored through the top of the
- * address space, and the MCPX span above stops one page short of it -- so a
- * title that touches it faulted on an address that is perfectly ordinary on
- * hardware.
- *
- * The Xbox Dashboard does, from two directions at once: its XIP workers hash
- * 64 KB from 0xFF000000 (it verifies archives against digests), and its render
- * path writes to 0xFF000040. Both are hard faults today, and they kill the
- * process a few dozen lines after its first frame clears.
- *
- * Plain memory, like the other two apertures, and mapped for the same stated
- * reason: a read of zero is survivable, a fault is not. Zeros are not the
- * console's BIOS, so a digest taken over this will not match one taken over
- * real flash -- that is a separate question from whether the access should
- * fault, and this is the half that has an obviously right answer. */
-#define XBOX_FLASH_BASE 0xFF000000u
-#define XBOX_FLASH_SIZE (1u * 1024u * 1024u)
-static void *g_flash_memory = NULL;
-/* The contiguous window's backing section. It is a file mapping rather than
- * plain committed memory for one reason: the tiled aperture has to be a
- * second view of the very same bytes, and only a mapping can be mapped
- * twice. See the tiled aperture below for why that matters.
- */
-static HANDLE g_contig_mapping = NULL;
-/* How much of the tiled aperture can exist.
- *
- * Two ceilings, both below the mapped RAM size once that is large:
- *
- *   - it starts at 0xF0000000 in a 32-bit guest address space, so it can
- *     never reach past 0x100000000; and
- *   - the NV2A register aperture sits at 0xFD000000, which is where the
- *     window really ends on hardware.
- *
- * Asking for the full RAM size overlapped both and MapViewOfFileEx failed
- * with ERROR_INVALID_ADDRESS -- a warning at startup and then a fault on the
- * title's first surface write, with nothing connecting the two. */
 /* How much guest address space is mapped.
  *
  * For anything that dereferences an address it read out of guest memory --
@@ -156,14 +218,6 @@ static HANDLE g_contig_mapping = NULL;
 size_t xbox_GetMappedSize(void)
 {
     return g_memory_size;
-}
-
-static size_t xbox_TiledApertureSize(void)
-{
-    uint64_t end = XBOX_NV2A_BASE < 0x100000000ULL
-                 ? XBOX_NV2A_BASE : 0x100000000ULL;
-    size_t max = (size_t)(end - XBOX_TILED_BASE);
-    return g_memory_size < max ? g_memory_size : max;
 }
 
 static HANDLE g_nv2a_ack_thread = NULL;
@@ -297,169 +351,6 @@ static const struct { uint32_t offset; uint32_t idle_mask; } NV2A_IDLE[] = {
 #define NV2A_PFIFO_DMA_SUBROUTINE 0x00324Cu
 
 /*
- * Free-running counters in the MCPX aperture.
- *
- * Some hardware registers are clocks, not flags: software reads them and waits
- * until the value passes a target. Against zeroed RAM the value never moves and
- * the wait is forever. DirectSound's CMcpxCore::SetupVoiceProcessor spins on
- * the APU sample counter at 0xFE820010 exactly this way, which is where Halo
- * stopped once input initialisation started working.
- *
- * Ticking it is the honest model: on hardware this counter advances on its own
- * whether or not anything is listening.
- *
- * ponytail: the rate is "as fast as this thread loops", not 48 kHz. Nothing
- * paces audio off it yet. Derive it from a real clock if timing starts to
- * matter.
- */
-/*
- * AC'97 bus-master reset, modelled by trapping the write rather than by
- * clearing the bit afterwards.
- *
- * Each of the three DMA channels -- PCM In, PCM Out, Mic In -- has a one-byte
- * control register at NABM + 0x0B, and bit 1 is RR, "Reset Registers".
- * Software sets it and waits for the controller to clear it. DDS9 does that
- * inside DirectSoundCreate, and the wait is worth quoting because it is not a
- * poll:
- *
- *     mov  cl, [eax+0xFEC0010B]
- *     and  cl, 2
- *   L: test cl, cl
- *     jne  L
- *
- * MSVC hoisted the load out of the loop -- the pointer was not volatile -- so
- * the title reads the register exactly ONCE, a few instructions after writing
- * it, and spins forever on whatever that single read returned. On hardware
- * the reset has long completed by then.
- *
- * That rules out the NV2A_ACK approach. A thread that clears the bit
- * afterwards is racing a window a few instructions wide and gets only one
- * attempt; measured, it loses, and the title sits on a stale cl = 2 while the
- * register itself reads 0. The bit has to be clear at the moment of the read,
- * which means the write must never deposit it.
- *
- * So the page is PAGE_READONLY: reads run at full speed and see plain memory,
- * writes fault. The fault handler makes the page writable, single-steps the
- * faulting instruction, then masks RR out of the three control bytes and
- * re-protects. No instruction decoding, which matters because the write forms
- * a compiler emits here are not worth enumerating -- and being wrong about
- * one would corrupt a register rather than fail visibly.
- *
- * Only RR. Bit 0 is RPBM, run/pause bus master, which software owns.
- */
-#define AC97_NABM_OFFSET  0x400000u   /* 0xFEC00000 within the MCPX aperture */
-#define AC97_TRAP_BYTES   0x1000u
-#define AC97_RR           0x02u
-
-static void *g_ac97_page = NULL;      /* host address of the trapped page */
-static void *g_ac97_veh  = NULL;
-static RECOMP_TLS int s_ac97_stepping = 0;
-
-static void ac97_clear_reset_bits(void)
-{
-    /* Every bus-master channel, not the three a PC AC'97 has.
-     *
-     * The generic controller has PCM In, PCM Out and Mic In at NABM +0x00,
-     * +0x10 and +0x20; the MCPX has more, and DDS9 walks a table of channel
-     * offsets rather than naming them. It reset the channel at +0x00 first
-     * and then one at +0x60 -- which a three-entry list did not cover, so it
-     * spun on the second exactly as it had on the first. Sweeping the whole
-     * NABM block is both simpler and right: +0x0B is the control byte of
-     * whatever channel lives there, and RR is the same bit in all of them. */
-    uint32_t off;
-
-    for (off = 0x10B; off < 0x180; off += 0x10) {
-        volatile uint8_t *r = (volatile uint8_t *)((char *)g_ac97_page + off);
-        if (*r & AC97_RR)
-            *r = (uint8_t)(*r & ~AC97_RR);
-    }
-}
-
-static LONG CALLBACK ac97_write_veh(PEXCEPTION_POINTERS ep)
-{
-#if defined(_WIN32) /* guard */
-    DWORD code = ep->ExceptionRecord->ExceptionCode;
-    DWORD old;
-
-    if (!g_ac97_page)
-        return EXCEPTION_CONTINUE_SEARCH;
-
-    /* Second half: the faulting write has now executed. Apply what the
-     * controller would have done and close the page again. Thread-local,
-     * because another thread must not mistake its own single-step for this
-     * one -- and re-protecting from the wrong thread would strand this one
-     * mid-step. */
-    if (code == EXCEPTION_SINGLE_STEP && s_ac97_stepping) {
-        s_ac97_stepping = 0;
-        ac97_clear_reset_bits();
-        VirtualProtect(g_ac97_page, AC97_TRAP_BYTES, PAGE_READONLY, &old);
-        ep->ContextRecord->EFlags &= ~0x100u;   /* clear TF */
-        return EXCEPTION_CONTINUE_EXECUTION;
-    }
-
-    if (code == EXCEPTION_ACCESS_VIOLATION
-            && ep->ExceptionRecord->ExceptionInformation[0] == 1) {
-        uintptr_t fault = ep->ExceptionRecord->ExceptionInformation[1];
-
-        if (fault >= (uintptr_t)g_ac97_page
-                && fault < (uintptr_t)g_ac97_page + AC97_TRAP_BYTES) {
-            if (!VirtualProtect(g_ac97_page, AC97_TRAP_BYTES,
-                                PAGE_READWRITE, &old))
-                return EXCEPTION_CONTINUE_SEARCH;
-            s_ac97_stepping = 1;
-            ep->ContextRecord->EFlags |= 0x100u;   /* TF: step the write */
-            return EXCEPTION_CONTINUE_EXECUTION;
-        }
-    }
-    return EXCEPTION_CONTINUE_SEARCH;
-#else
-    (void)ep;
-    return EXCEPTION_CONTINUE_SEARCH;
-#endif
-}
-
-/* Arm the trap. Called once the MCPX aperture exists, and only alongside the
- * rest of RECOMP_AC97_READY: a title that never gets as far as resetting a
- * channel has nothing to gain from it, and the page fault costs something. */
-static void ac97_arm_write_trap(void)
-{
-    DWORD old;
-
-    if (!g_mcpx_memory || g_ac97_page)
-        return;
-    g_ac97_page = (char *)g_mcpx_memory + AC97_NABM_OFFSET;
-    /* First, so it runs before the game target's own crash reporter, which
-     * would otherwise print the write as an access violation. */
-    g_ac97_veh = AddVectoredExceptionHandler(1, ac97_write_veh);
-    if (!g_ac97_veh
-            || !VirtualProtect(g_ac97_page, AC97_TRAP_BYTES,
-                               PAGE_READONLY, &old)) {
-        if (g_ac97_veh) {
-            RemoveVectoredExceptionHandler(g_ac97_veh);
-            g_ac97_veh = NULL;
-        }
-        g_ac97_page = NULL;
-        fprintf(stderr, "  AC97: could not arm the bus-master write trap;"
-                        " a channel reset will spin\n");
-        return;
-    }
-    fprintf(stderr, "  AC97: bus-master writes trapped at 0x%08X"
-                    " (channel reset completes on write)\n",
-            XBOX_MCPX_BASE + AC97_NABM_OFFSET);
-}
-
-static const uint32_t MCPX_COUNTERS[] = {
-    0x020010,   /* APU GP sample counter, DirectSound SetupVoiceProcessor */
-};
-
-static void *g_mcpx_regs = NULL;
-/* Set when the APU's registers are unmapped so they can be routed to the
- * emulated APU. Once that happens they are no longer plain memory, and the
- * counter ticking below must leave them alone -- writing through the pointer
- * faults, and the emulated APU owns those registers anyway. */
-static int g_apu_mmio_trapped = 0;
-
-/*
  * GPU completion fences the title waits on in guest memory rather than in the
  * aperture. See xbox_Nv2aMirrorFence in the header for why this is the same
  * acknowledgement the NV2A_ACK table makes, and why the address has to be
@@ -499,16 +390,7 @@ static int fence_readable(uint32_t va, uint32_t bytes)
      * dev + get_ptr_off through as 0x34 and faulted on the very first tick. */
     if (g_memory_base == NULL || va < XBOX_FS_BASE)
         return 0;
-    /* The contiguous window is mapped separately and sits far above the main
-     * range, so a size check against g_memory_size rejects it. The fence a
-     * title waits on is exactly the kind of block that lives there --
-     * MmAllocateContiguousMemory is where a GPU-written semaphore comes
-     * from -- so a chain ending in that window has to be followed, not
-     * discarded. */
-    if (va >= XBOX_CONTIG_BASE
-            && (uint64_t)va + bytes <= (uint64_t)XBOX_CONTIG_BASE + XBOX_CONTIG_SIZE)
-        return g_contig_memory != NULL;
-    return (size_t)va + bytes <= g_memory_size;
+    return xbox_GuestReadable(va, bytes);
 }
 
 /*
@@ -999,14 +881,6 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
             }
         }
 
-        if (g_mcpx_regs && !g_apu_mmio_trapped) {
-            for (size_t i = 0; i < sizeof(MCPX_COUNTERS) / sizeof(MCPX_COUNTERS[0]); i++) {
-                volatile uint32_t *c =
-                    (volatile uint32_t *)((char *)g_mcpx_regs + MCPX_COUNTERS[i]);
-                *c += 1;
-            }
-        }
-
         /* Advance KeTickCount. It was written once at init and left frozen,
          * which silently breaks every timeout that polls it: Halo's DHCP setup
          * waits on a tick deadline that never arrives and spins forever bringing
@@ -1382,23 +1256,9 @@ static HANDLE    s_watchdog_thread;
  * inside the window and still faults. */
 static int peek_readable(uint32_t va)
 {
-    struct { const void *mapped; uint32_t base; uint64_t size; } win[] = {
-        { g_memory_base,   XBOX_BASE_ADDRESS, (uint64_t)g_memory_size },
-        { g_contig_memory, XBOX_CONTIG_BASE,  XBOX_CONTIG_SIZE },
-        { g_nv2a_memory,   XBOX_NV2A_BASE,    XBOX_NV2A_SIZE },
-        { g_mcpx_memory,   XBOX_MCPX_BASE,    XBOX_MCPX_SIZE },
-        { g_flash_memory,  XBOX_FLASH_BASE,   XBOX_FLASH_SIZE },
-    };
-    size_t i;
-
-    for (i = 0; i < sizeof(win) / sizeof(win[0]); i++) {
-        if (!win[i].mapped || !win[i].size)
-            continue;
-        if (va >= win[i].base
-                && (uint64_t)va + 4 <= (uint64_t)win[i].base + win[i].size)
-            return 1;
-    }
-    return 0;
+    if (g_nv2a_memory && va >= XBOX_NV2A_BASE && (uint64_t)va + 4 <= (uint64_t)XBOX_NV2A_BASE + XBOX_NV2A_SIZE)
+        return 1;
+    return xbox_GuestReadable(va, 4);
 }
 
 /* Print the RECOMP_PEEK globals. Shared, because the two moments worth
@@ -1832,135 +1692,47 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
         return FALSE;
     }
 
-    /*
-     * Calculate the full range we need to map.
-     * From XBOX_MAP_START (0x0) to the end of the furthest section.
-     * This includes low memory (KPCR at 0x0-0xFF) which game code reads
-     * from, the XBE sections, and the simulated stack.
-     */
-    /* Map the full Xbox address space (covers all sections + stack + heap).
-     * Size is runtime-configurable: retail 64 MB, devkit debug builds 128 MB. */
-    /* The mapped range, which is not necessarily RAM. Mirrors are placed
-     * at multiples of this, so growing it is what stops a title's
-     * above-RAM allocations from aliasing low memory. */
-    g_memory_size = g_xbox_map_size ? g_xbox_map_size : g_xbox_total_ram;
-
-    /*
-     * Create a file mapping backed by the page file.
+    /* The guest's address space in one place the system has free: ask for
+     * 4 GB of address space wherever there is room, hand it back, and reserve
+     * guest 0 .. 0xFD000000 at its start. The windows placed later at a fixed
+     * guest address (the GPU registers at 0xFD000000) then land in address
+     * space known to be empty, instead of wherever base + an Xbox address
+     * happens to fall -- placing the base first and the rest after collided
+     * under Wine / Proton, whose own mappings sat where the contiguous
+     * window had to go.
      *
-     * Using file mapping instead of VirtualAlloc allows us to map the same
-     * physical pages at multiple virtual addresses via MapViewOfFileEx.
-     * This is critical for the Xbox RAM mirror: the Xbox memory controller
-     * uses a 26-bit address bus, so ALL addresses wrap modulo 64 MB.
-     * Code that writes to address 0x20000448 is really writing to 0x00000448.
-     * With file mapping views, we create aliased mappings at 64 MB intervals
-     * that all point to the same physical memory.
-     */
-    g_mapping_handle = CreateFileMappingA(
-        INVALID_HANDLE_VALUE,   /* page file backed */
-        NULL,                   /* default security */
-        PAGE_READWRITE,         /* read-write access */
-        0,                      /* high DWORD of size */
-        (DWORD)g_memory_size,   /* low DWORD of size (64 MB) */
-        NULL                    /* unnamed mapping */
-    );
-    if (!g_mapping_handle) {
-        fprintf(stderr, "xbox_MemoryLayoutInit: CreateFileMapping failed (error %lu)\n",
-                GetLastError());
-        return FALSE;
-    }
-
-    /*
-     * Map the base view at the desired virtual address.
-     * Try the original Xbox base address first. If that fails (common on
-     * Windows 11 where low addresses are often reserved), try page-aligned
-     * addresses upward until we find a free region.
-     */
+     * Reserved, not committed: low memory is committed below (what the
+     * console had; xbox_HeapAlloc commits more as it grows), the contiguous
+     * window as it is allocated. */
     {
-        static const uintptr_t try_bases[] = {
-            XBOX_BASE_ADDRESS,      /* 0x00010000 - original Xbox address */
-            0x00800000,             /* 8 MB - above typical PEB/TEB region */
-            0x01000000,             /* 16 MB */
-            0x02000000,             /* 32 MB */
-            0x10000000,             /* 256 MB */
-            0,                      /* sentinel - let OS choose */
-        };
+        const size_t reserve = (size_t)XBOX_CONTIG_BASE + XBOX_CONTIG_WINDOW;
+        int tries;
 
-        /* Iterate the whole array, sentinel included. The old condition
-         * (try_bases[i] != 0 || i == 0) stopped *at* the zero rather than
-         * using it, so the "let the OS choose" fallback never ran: the loop
-         * tried the fixed addresses and gave up. Invisible on Windows, where
-         * one of the low bases succeeds -- fatal on arm64 macOS, where all of
-         * them sit inside the 4 GB __PAGEZERO segment and none can. */
-        /* The guest's whole 4 GB address space in one place the system has
-         * free: ask for 4 GB of address space wherever there is room, hand it
-         * back, and map the base view at its start -- every later window
-         * (contiguous memory at 0x80000000, the GPU registers at 0xFD000000,
-         * the mirrors) then lands in address space known to be empty, instead
-         * of wherever base + a fixed Xbox address happens to fall. The old
-         * way, the base chosen first and the rest placed after, collided
-         * under Wine / Proton: its own mappings sat where the contiguous
-         * window had to go (error 487) and the game crashed at start.
-         * RECOMP_OLD_LAYOUT=1: the old placement. */
-        if (!getenv("RECOMP_OLD_LAYOUT")) {
-            int tries;
-            for (tries = 0; tries < 8 && !g_memory_base; tries++) {
-                void *block = VirtualAlloc(NULL, (size_t)1 << 32, MEM_RESERVE, PAGE_NOACCESS);
-                if (!block)
-                    break;
-                VirtualFree(block, 0, MEM_RELEASE);
-                g_memory_base = MapViewOfFileEx(g_mapping_handle, FILE_MAP_ALL_ACCESS, 0, 0,
-                                                g_memory_size, (char *)block + XBOX_MAP_START);
-            }
-            if (g_memory_base)
-                fprintf(stderr, "xbox_MemoryLayoutInit: the guest's 4 GB at %p (one block, placed by the system)\n",
-                        g_memory_base);
-        }
-
-        /* Reserve base + mirrors as one range, and map the base at its head.
-         * VirtualFree releases just the slice about to be used, so each view
-         * replaces our own reservation rather than racing for free space. */
-        g_span_size = g_memory_base ? 0 : g_memory_size * (size_t)(1 + XBOX_NUM_MIRRORS);
-        g_span_base = g_span_size ? VirtualAlloc(NULL, g_span_size, MEM_RESERVE, PAGE_NOACCESS) : NULL;
-        if (g_span_base) {
-            VirtualFree(g_span_base, g_memory_size, MEM_RELEASE);
-            g_memory_base = MapViewOfFileEx(g_mapping_handle,
-                                            FILE_MAP_ALL_ACCESS, 0, 0,
-                                            g_memory_size, g_span_base);
-            if (!g_memory_base) {
-                VirtualFree(g_span_base, g_span_size, MEM_RELEASE);
-                g_span_base = NULL;
-                g_span_size = 0;
-            }
-        }
-
-        const size_t n_bases = sizeof(try_bases) / sizeof(try_bases[0]);
-        for (size_t i = 0; !g_memory_base && i < n_bases; i++) {
-            LPVOID hint = try_bases[i] ? (LPVOID)try_bases[i] : NULL;
-            g_memory_base = MapViewOfFileEx(
-                g_mapping_handle,
-                FILE_MAP_ALL_ACCESS,
-                0, 0,           /* offset into mapping */
-                g_memory_size,  /* size */
-                hint            /* desired base address */
-            );
-            if (g_memory_base) {
-                if (try_bases[i] != 0 && (uintptr_t)g_memory_base != try_bases[i]) {
-                    /* OS gave us a different address, retry */
-                    UnmapViewOfFile(g_memory_base);
-                    g_memory_base = NULL;
-                    continue;
-                }
+        g_memory_size = g_xbox_map_size ? g_xbox_map_size : g_xbox_total_ram;
+        if (g_memory_size > XBOX_LOW_LIMIT)
+            g_memory_size = XBOX_LOW_LIMIT;
+        for (tries = 0; tries < 8 && !g_reserve_base; tries++) {
+            void *block = VirtualAlloc(NULL, (size_t)1 << 32, MEM_RESERVE, PAGE_NOACCESS);
+            if (!block)
                 break;
-            }
+            VirtualFree(block, 0, MEM_RELEASE);
+            g_reserve_base = VirtualAlloc(block, reserve, MEM_RESERVE, PAGE_NOACCESS);
         }
+        if (g_reserve_base
+                && VirtualAlloc(g_reserve_base, g_memory_size, MEM_COMMIT, PAGE_READWRITE))
+            g_memory_base = g_reserve_base;
+        if (g_memory_base)
+            fprintf(stderr, "xbox_MemoryLayoutInit: the guest's 4 GB at %p (one block, placed by the system)\n",
+                    g_memory_base);
     }
 
     if (!g_memory_base) {
-        fprintf(stderr, "xbox_MemoryLayoutInit: failed to map base view (%zu KB)\n",
-                g_memory_size / 1024);
-        CloseHandle(g_mapping_handle);
-        g_mapping_handle = NULL;
+        fprintf(stderr, "xbox_MemoryLayoutInit: no room for the guest's address space"
+                " (%zu KB of low memory, error %lu)\n", g_memory_size / 1024, GetLastError());
+        if (g_reserve_base)
+            VirtualFree(g_reserve_base, 0, MEM_RELEASE);
+        g_reserve_base = NULL;
+        g_memory_size = 0;
         return FALSE;
     }
 
@@ -2381,39 +2153,30 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
      *
      * MmAllocateContiguousMemory hands back addresses in this window: physical
      * page P is visible at 0x80000000 + P. Titles that pin buffers at fixed
-     * physical addresses then use the whole range, so it has to be backed for
-     * its full length - Halo pins 3.4 MB at 0x61000 and 22 MB at 0x3A6000, and
-     * with only the fake kernel page mapped here a write walked off the end of
-     * it a few pages in.
+     * physical addresses use the range they chose, wherever in it that is.
      *
-     * Deliberately NOT a view of the 64 MB RAM mapping. On hardware this window
-     * aliases physical RAM, but we load the XBE image into the low addresses of
-     * that same region, so aliasing would put a title's pinned pools on top of
-     * its own code. Separate storage costs an extra mapping and behaves
-     * correctly; nothing here depends on the aliasing.
+     * Its own memory, not a second view of low memory. On hardware this window
+     * aliases physical RAM, but the XBE image is loaded into the low addresses
+     * of that same region, so aliasing would put a title's pinned pools on top
+     * of its own code.
      *
-     * Reserved before the kernel page below, which lives inside it.
+     * The address space is already there (the reservation above); memory is
+     * committed as it is handed out (xbox_ContiguousAlloc, xbox_ContiguousPin).
+     * Up front only the first megabyte -- the fake kernel header below lives
+     * in it -- and the arena's last, where GPU instance memory is claimed.
      */
     {
-        uintptr_t contig_native = XBOX_CONTIG_BASE + g_memory_offset;
-        g_contig_mapping = CreateFileMappingW(
-            INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE,
-            0, (DWORD)XBOX_CONTIG_SIZE, NULL);
-        g_contig_memory = g_contig_mapping
-            ? MapViewOfFileEx(g_contig_mapping, FILE_MAP_ALL_ACCESS,
-                              0, 0, XBOX_CONTIG_SIZE, (LPVOID)contig_native)
-            : NULL;
-        if (!g_contig_memory)
-            g_contig_memory = VirtualAlloc(
-                (LPVOID)contig_native,
-                XBOX_CONTIG_SIZE,
-                MEM_RESERVE | MEM_COMMIT,
-                PAGE_READWRITE
-            );
-        if (g_contig_memory) {
-            fprintf(stderr, "  Contiguous window: %u MB at Xbox VA 0x%08X\n",
-                    XBOX_CONTIG_SIZE / (1024 * 1024), XBOX_CONTIG_BASE);
+        if (XBOX_CONTIG_SIZE > XBOX_CONTIG_WINDOW)
+            g_xbox_contig_size = XBOX_CONTIG_WINDOW;
+        g_xbox_contig_size &= ~(XMEM_CHUNK - 1);
+        g_contig_memory = (char *)g_reserve_base + XBOX_CONTIG_BASE;
+        if (contig_commit(0, XMEM_CHUNK, 0)
+                && contig_commit(XBOX_CONTIG_SIZE - XMEM_CHUNK, XBOX_CONTIG_SIZE, 0)) {
+            contig_arena_init();
+            fprintf(stderr, "  Contiguous window: %u MB arena in %u MB of address space at Xbox VA 0x%08X\n",
+                    XBOX_CONTIG_SIZE / (1024 * 1024), XBOX_CONTIG_WINDOW / (1024 * 1024), XBOX_CONTIG_BASE);
         } else {
+            g_contig_memory = NULL;
             fprintf(stderr, "  WARNING: contiguous window at 0x%08X failed "
                     "(error %lu); pinned physical allocations will fault\n",
                     XBOX_CONTIG_BASE, GetLastError());
@@ -2466,133 +2229,6 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
         }
     }
 
-    /*
-     * MCPX device apertures.
-     *
-     * The NV2A block above is not the only hardware the title touches
-     * directly. The southbridge devices live higher up:
-     *
-     *   0xFE800000  APU (audio processing unit)
-     *   0xFEC00000  AC97
-     *   0xFED00000  USB0 / USB1
-     *   0xFEF00000  NIC
-     *
-     * Halo faults reading 0xFED00000 during input initialisation -- the XDK's
-     * USB code talks to the host controller's registers rather than going
-     * through a driver. Back the whole span as plain RAM for the same reason
-     * the NV2A aperture is backed: a read of zero is survivable, a fault is
-     * not.
-     *
-     * ponytail: no register semantics anywhere in here. If something spins
-     * waiting for a bit to set, extend the NV2A ack thread's table rather than
-     * emulating the device.
-     */
-    /* RECOMP_NO_MCPX=1: no MCPX aperture -- for a title whose audio, USB
-     * and network are all answered above the hardware (nothing reads it). */
-    if (getenv("RECOMP_NO_MCPX") && getenv("RECOMP_NO_MCPX")[0] == '1')
-        fprintf(stderr, "  MCPX device aperture: off (RECOMP_NO_MCPX)\n");
-    else {
-        uintptr_t mcpx_native = XBOX_MCPX_BASE + g_memory_offset;
-        g_mcpx_memory = VirtualAlloc(
-            (LPVOID)mcpx_native,
-            XBOX_MCPX_SIZE,
-            MEM_RESERVE | MEM_COMMIT,
-            PAGE_READWRITE
-        );
-        g_mcpx_regs = g_mcpx_memory;
-        if (g_mcpx_memory) {
-            /* AC'97 codec ready.
-             *
-             * DirectSound resets the codec by setting a bit in 0xFEC0012C and
-             * then polls 0xFEC00130 for bit 8 a thousand times waiting for the
-             * codec to come up. On zeroed registers that bit never appears, so
-             * the wait times out and DirectSoundCreate returns DSERR_NODRIVER
-             * (0x88780078).
-             *
-             * That failure is not confined to audio. Wreckless initialises its
-             * whole engine object behind `if (DirectSoundCreate() >= 0)`, so a
-             * failed create skips the initialisation, leaves the object's table
-             * pointer null, and the null propagates: a null-derived divisor
-             * produces a NaN transform matrix, which produces a garbage index,
-             * which crashes. Reporting the codec as present is what lets the
-             * engine initialise at all.
-             *
-             * The aperture is plain memory, so setting the bit once is enough:
-             * nothing clears it, and the poll reads it on the first pass. */
-            #define MCPX_AC97_CODEC_STATUS 0x00400130u   /* 0xFEC00130 */
-            #define MCPX_AC97_CODEC_READY  0x00000100u
-            /* Opt-in, and not because it is wrong.
-             *
-             * Reporting the codec is the correct answer -- DSERR_NODRIVER is
-             * not what hardware returns -- but it is only correct as far as it
-             * goes. DirectSound then hands the audio DSP a command block in
-             * RAM and spins until the DSP clears it, and there is no DSP here,
-             * so the title trades a late crash for an early hang: 44 assets
-             * loaded and then a fault, versus one asset and a stall in audio
-             * init. Until the DSP handshake is answered, the honest default is
-             * the failure that gets further, with the correct behaviour one
-             * variable away. */
-            if (getenv("RECOMP_AC97_READY")) {
-                /* The APU's registers have to fault so they can be routed to
-                 * the emulated APU, which is the half that answers the DSP
-                 * handshake. Backed as plain memory the guest's writes go
-                 * nowhere the APU can see, so it initialises and then waits
-                 * forever. Only the APU's own 512K is unmapped: AC'97 above it
-                 * stays plain memory, which is what the codec-ready bit needs.
-                 *
-                 * Enabled by the same variable, because neither half is any
-                 * use without the other. */
-                DWORD old_protect;
-                if (VirtualProtect((char *)g_mcpx_memory, 0x00080000u,
-                                   PAGE_NOACCESS, &old_protect))
-                    g_apu_mmio_trapped = 1;
-                if (g_apu_mmio_trapped)
-                    fprintf(stderr, "  APU: 0x%08X..0x%08X trapped for MMIO\n",
-                            XBOX_MCPX_BASE, XBOX_MCPX_BASE + 0x00080000u);
-                *(volatile uint32_t *)((char *)g_mcpx_memory
-                                       + MCPX_AC97_CODEC_STATUS)
-                    |= MCPX_AC97_CODEC_READY;
-                /* Before the trap is armed: this write would otherwise be
-                 * the first thing to fault. */
-                ac97_arm_write_trap();
-                fprintf(stderr, "  AC97: codec reported ready at 0x%08X"
-                                " (DirectSound will initialise)\n",
-                        XBOX_MCPX_BASE + MCPX_AC97_CODEC_STATUS);
-            }
-            fprintf(stderr, "  MCPX device aperture: %u MB at Xbox VA "
-                    "0x%08X (APU/AC97/USB/NIC, zeroed)\n",
-                    XBOX_MCPX_SIZE / (1024 * 1024), XBOX_MCPX_BASE);
-        } else {
-            fprintf(stderr, "  WARNING: MCPX aperture at 0x%08X failed "
-                    "(error %lu); USB/audio register access will fault\n",
-                    XBOX_MCPX_BASE, GetLastError());
-        }
-    }
-
-    /* Flash ROM aperture -- see XBOX_FLASH_BASE for why.
-     * RECOMP_NO_FLASH=1: none (a title that never reads the BIOS). */
-    if (getenv("RECOMP_NO_FLASH") && getenv("RECOMP_NO_FLASH")[0] == '1')
-        fprintf(stderr, "  Flash ROM aperture: off (RECOMP_NO_FLASH)\n");
-    else {
-        uintptr_t flash_native = XBOX_FLASH_BASE + g_memory_offset;
-
-        g_flash_memory = VirtualAlloc(
-            (LPVOID)flash_native,
-            XBOX_FLASH_SIZE,
-            MEM_RESERVE | MEM_COMMIT,
-            PAGE_READWRITE
-        );
-        if (g_flash_memory) {
-            fprintf(stderr, "  Flash ROM aperture: %u MB at Xbox VA "
-                    "0x%08X (zeroed, not a real BIOS image)\n",
-                    XBOX_FLASH_SIZE / (1024 * 1024), XBOX_FLASH_BASE);
-        } else {
-            fprintf(stderr, "  WARNING: flash aperture at 0x%08X failed "
-                    "(error %lu); a title reading flash will fault\n",
-                    XBOX_FLASH_BASE, GetLastError());
-        }
-    }
-
     if (g_nv2a_memory) {
         xbox_Nv2aAckStart();
     }
@@ -2613,10 +2249,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
         uintptr_t kernel_native = XBOX_KERNEL_BASE + g_memory_offset;
         /* Already committed if the contiguous window above succeeded -
          * 0x80010000 sits inside it - so just use that storage. */
-        g_kernel_memory = g_contig_memory
-            ? (void *)kernel_native
-            : VirtualAlloc((LPVOID)kernel_native, KERNEL_PAGE_SIZE,
-                           MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+        g_kernel_memory = g_contig_memory ? (void *)kernel_native : NULL;
         if (g_kernel_memory) {
             /* Zero-fill then set e_lfanew = 0x80 (offset to PE header).
              * With the rest zeroed, NumberOfSections = 0 and the INIT
@@ -2638,203 +2271,13 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
             (unsigned)((XBOX_HEAP_TOP - XBOX_HEAP_BASE) / (1024 * 1024)),
             XBOX_HEAP_BASE, XBOX_HEAP_TOP);
 
-    /*
-     * Map mirror views of the 64 MB region.
-     *
-     * On retail Xbox, physical RAM wraps at 64 MB due to the 26-bit
-     * address bus. Address 0x04070000 reads the same data as 0x00070000.
-     * The RenderWare engine's memory walker crosses 64 MB and accesses
-     * mirrored data for an extended walk covering 256+ MB of virtual
-     * addresses. Game init code also writes large data structures past
-     * 64 MB that on real hardware wrap into physical RAM.
-     *
-     * We map additional views of the SAME file mapping section at 64 MB
-     * intervals. All views alias the same physical pages, so reads and
-     * writes at any mirror address correctly access the base data.
-     */
-    {
-        int mirrors_ok = 0;
-        /* The tiled aperture is a specific architectural alias -- physical RAM
-         * a second time at 0xF0000000, which is where titles render -- while
-         * these mirrors are a generic emulation of the address wrap. When the
-         * mapped size is large enough that a mirror would cover 0xF0000000,
-         * the mirror wins the address and the tiled mapping fails with
-         * ERROR_INVALID_ADDRESS; Half-Life 2 then faults on its first surface
-         * write. The specific alias is worth more than one wrap mirror, so
-         * skip any that would overlap it.
-         *
-         * Guest addresses, not host: mirror m covers guest
-         * (m + 1) * g_memory_size. */
-        uint64_t tiled_lo = XBOX_TILED_BASE;
-        uint64_t tiled_hi = tiled_lo + xbox_TiledApertureSize();
-        /* RECOMP_NO_MIRRORS=1: none -- RAM is at its own addresses only, as
-         * on a PC; a title that reaches RAM through the wrap faults there
-         * (and the crash names the code). */
-        int n_mirrors = getenv("RECOMP_NO_MIRRORS") && getenv("RECOMP_NO_MIRRORS")[0] == '1' ? 0 : XBOX_NUM_MIRRORS;
-
-        for (int m = 0; m < n_mirrors; m++) {
-            uintptr_t mirror_base = (uintptr_t)g_memory_base +
-                                    (uintptr_t)(m + 1) * g_memory_size;
-            uint64_t guest_lo = (uint64_t)(m + 1) * g_memory_size;
-            uint64_t guest_hi = guest_lo + g_memory_size;
-
-            if (guest_lo < tiled_hi && tiled_lo < guest_hi) {
-                fprintf(stderr, "  Mirror %d: skipped, overlaps the tiled"
-                                " aperture at 0x%08X\n",
-                        m + 1, (unsigned)XBOX_TILED_BASE);
-                continue;
-            }
-            /* Inside the reservation this hands back the slice we are about
-             * to use; outside it (no reservation) this is a no-op on an
-             * address we never held. */
-            if (g_span_base)
-                VirtualFree((LPVOID)mirror_base, g_memory_size, MEM_RELEASE);
-            g_mirror_views[m] = MapViewOfFileEx(
-                g_mapping_handle,
-                FILE_MAP_ALL_ACCESS,
-                0, 0,
-                g_memory_size,
-                (LPVOID)mirror_base
-            );
-            if (g_mirror_views[m]) {
-                mirrors_ok++;
-            } else {
-                fprintf(stderr, "  Mirror %d: FAILED at %p (error %lu)\n",
-                        m + 1, (void *)mirror_base, GetLastError());
-            }
-        }
-        fprintf(stderr, "  RAM mirror: %d/%d views mapped (covers %d MB)\n",
-                mirrors_ok, n_mirrors,
-                (int)((mirrors_ok + 1) * g_memory_size / (1024 * 1024)));
-    }
-
-    /*
-     * Tiled / write-combined aperture at 0xF0000000.
-     *
-     * The NV2A exposes physical RAM a second time here and titles render
-     * through it. Wreckless's first surface write goes to guest 0xF1954000 --
-     * the tiled alias of physical 0x01954000, already inside our RAM -- and
-     * faulted because nothing was mapped there.
-     *
-     * A view of the same section rather than fresh storage: the title writes a
-     * surface through the tiled address and reads it back through the normal
-     * one, so the two have to be the same bytes. That is the whole reason the
-     * RAM lives in a file mapping.
-     */
-    {
-        uintptr_t tiled_native = XBOX_TILED_BASE + g_memory_offset;
-        size_t tiled_size = xbox_TiledApertureSize();
-        /* A view of the CONTIGUOUS window, not of RAM.
-         *
-         * On hardware all three -- physical P, 0x80000000+P and 0xF0000000+P
-         * -- are one and the same memory. Here they cannot be: the XBE image
-         * is loaded at its own VA in the RAM mapping, so aliasing the
-         * contiguous window onto RAM would drop a title's pinned physical
-         * pools on top of its own code (Halo pins 3.4 MB at 0x61000, which is
-         * inside its image). The contiguous window therefore has separate
-         * storage, and the question becomes which of the two the tiled
-         * aperture should be a view of.
-         *
-         * It is the contiguous one. A tiled address is a GPU surface address
-         * by construction, and GPU surfaces come from
-         * MmAllocateContiguousMemory -- so the pairing that has to hold is
-         * tiled to contiguous. Against RAM instead, Half-Life 2's loader wrote
-         * every decoded video frame through 0xF1C63000 while D3D sampled the
-         * texture at 0x81C63000, and the sampler read zeros: 1.8 billion black
-         * pixels rasterised, perfectly, from an empty texture.
-         */
-        if (tiled_size > XBOX_CONTIG_SIZE)
-            tiled_size = XBOX_CONTIG_SIZE;
-        /* RECOMP_NO_TILED=1: no tiled aperture (a title whose GPU is not
-         * emulated -- a native renderer -- may never write through it). */
-        g_tiled_view = g_contig_mapping && !(getenv("RECOMP_NO_TILED") && getenv("RECOMP_NO_TILED")[0] == '1')
-            ? MapViewOfFileEx(
-                g_contig_mapping,
-                FILE_MAP_ALL_ACCESS,
-                0, 0,
-                tiled_size,
-                (LPVOID)tiled_native)
-            : NULL;
-        if (g_tiled_view) {
-            /* Prove the alias rather than assert it. Everything the title
-             * renders goes through this window and is read back through the
-             * physical address, so if the two are not the same bytes the GPU
-             * sees empty buffers and the screen stays black -- with nothing
-             * anywhere to say why. One write and one read turns that into a
-             * startup line. */
-            {
-                volatile uint32_t *via_tiled =
-                    (volatile uint32_t *)((uintptr_t)(XBOX_TILED_BASE + 0x1000)
-                                          + g_memory_offset);
-                volatile uint32_t *via_contig =
-                    (volatile uint32_t *)((uintptr_t)(XBOX_CONTIG_BASE + 0x1000)
-                                          + g_memory_offset);
-                uint32_t saved = *via_contig;
-
-                *via_tiled = 0xA5C30F17u;
-                if (*via_contig != 0xA5C30F17u)
-                    fprintf(stderr, "  WARNING: tiled aperture does NOT alias"
-                            " the contiguous window (wrote A5C30F17, read"
-                            " %08X) -- the GPU will sample empty textures\n",
-                            *via_contig);
-                else
-                    fprintf(stderr, "  Tiled aperture alias verified"
-                            " (tiled 0x%08X == contiguous 0x%08X)\n",
-                            XBOX_TILED_BASE, XBOX_CONTIG_BASE);
-                *via_contig = saved;
-            }
-            fprintf(stderr, "  Tiled aperture: %u MB at Xbox VA 0x%08X"
-                    " (aliases the contiguous window)\n",
-                    (unsigned)(g_memory_size / (1024 * 1024)),
-                    XBOX_TILED_BASE);
-        } else if (getenv("RECOMP_NO_TILED") && getenv("RECOMP_NO_TILED")[0] == '1') {
-            fprintf(stderr, "  Tiled aperture: off (RECOMP_NO_TILED)\n");
-        } else {
-            fprintf(stderr, "  WARNING: tiled aperture at 0x%08X failed"
-                    " (error %lu); rendering writes will fault\n",
-                    XBOX_TILED_BASE, GetLastError());
-        }
-    }
-
     fprintf(stderr, "xbox_MemoryLayoutInit: complete\n");
     return TRUE;
 }
 
-/*
- * Make every RAM mirror read-only, for finding writes that reach low memory
- * through an alias.
- *
- * Xbox RAM is visible at 28 virtual addresses that alias the same pages, so a
- * store to 0x04000004 changes Xbox VA 4 without ever touching VA 4. Both a
- * page-protection watchpoint and a DR0 hardware watchpoint on VA 4 therefore
- * report nothing while the memory demonstrably changes -- which is exactly
- * what happened chasing Halo's fs:[4] corruption.
- *
- * Debug aid, not part of normal startup: a title that legitimately writes
- * through a mirror will fault here too, and the fault address names the alias
- * and the code.
- */
-void xbox_ProtectMirrorsForDebug(void)
-{
-    int n = 0;
-    for (int m = 0; m < XBOX_NUM_MIRRORS; m++) {
-        DWORD old;
-        if (g_mirror_views[m] &&
-            VirtualProtect(g_mirror_views[m], g_memory_size,
-                           PAGE_READONLY, &old)) {
-            n++;
-        }
-    }
-    fprintf(stderr, "  Mirrors: %d/%d made read-only (debug)\n",
-            n, XBOX_NUM_MIRRORS);
-}
-
 void xbox_MemoryLayoutShutdown(void)
 {
-    if (g_kernel_memory) {
-        VirtualFree(g_kernel_memory, 0, MEM_RELEASE);
-        g_kernel_memory = NULL;
-    }
+    g_kernel_memory = NULL;                 /* (inside the contiguous window) */
     if (g_nv2a_ack_thread) {
         InterlockedExchange(&g_nv2a_ack_stop, 1);
         WaitForSingleObject(g_nv2a_ack_thread, 1000);
@@ -2845,96 +2288,19 @@ void xbox_MemoryLayoutShutdown(void)
         VirtualFree(g_nv2a_memory, 0, MEM_RELEASE);
         g_nv2a_memory = NULL;
     }
-    /* Unmap mirror views first */
-    for (int m = 0; m < XBOX_NUM_MIRRORS; m++) {
-        if (g_mirror_views[m]) {
-            UnmapViewOfFile(g_mirror_views[m]);
-            g_mirror_views[m] = NULL;
-        }
+    /* Low memory and the contiguous window: one reservation, and everything
+     * committed inside it goes with it. Left in place, a second init could
+     * not put the guest's address space anywhere. */
+    if (g_reserve_base) {
+        VirtualFree(g_reserve_base, 0, MEM_RELEASE);
+        g_reserve_base = NULL;
     }
-    /* Unmap base view */
-    if (g_memory_base) {
-        UnmapViewOfFile(g_memory_base);
-        g_memory_base = NULL;
-        g_memory_size = 0;
-    }
-    /* The apertures. Left mapped, a second init cannot place them: the first
-     * run still owns 0x80000000, 0xFD000000, 0xFE800000, 0xFF000000 and the
-     * tiled alias, and every one of those comes back as "failed" while init
-     * still returns TRUE because they are best-effort. The result is a layout
-     * that looks initialised and has no device apertures at all. */
-    if (g_tiled_view) {
-        UnmapViewOfFile(g_tiled_view);
-        g_tiled_view = NULL;
-    }
-    if (g_contig_memory) {
-        VirtualFree(g_contig_memory, 0, MEM_RELEASE);
-        g_contig_memory = NULL;
-    }
-    if (g_mcpx_memory) {
-        VirtualFree(g_mcpx_memory, 0, MEM_RELEASE);
-        g_mcpx_memory = NULL;
-    }
-    if (g_flash_memory) {
-        VirtualFree(g_flash_memory, 0, MEM_RELEASE);
-        g_flash_memory = NULL;
-    }
-
-    /* Close file mapping handle */
-    if (g_mapping_handle) {
-        CloseHandle(g_mapping_handle);
-        g_mapping_handle = NULL;
-    }
-
-    /* Whatever is left of the base+mirrors reservation. The views carved out
-     * of it are already unmapped above; this releases the range itself. */
-    if (g_span_base) {
-        VirtualFree(g_span_base, g_span_size, MEM_RELEASE);
-        g_span_base = NULL;
-        g_span_size = 0;
-    }
+    g_memory_base = NULL;
+    g_memory_size = 0;
+    g_contig_memory = NULL;
+    memset(g_contig_committed, 0, sizeof(g_contig_committed));
+    g_contig_committed_bytes = 0;
     fprintf(stderr, "xbox_MemoryLayoutShutdown: released\n");
-}
-
-/* Bump allocator for pure address-space reservations, above RAM.
- *
- * A MEM_RESERVE costs no memory on real hardware -- it takes address space out
- * of a 4 GB range, not pages out of the 64 MB the console has -- so titles
- * reserve far more than exists and commit a fraction. Satisfying that out of
- * the RAM heap does not work: Half-Life 2 asks for 128 MB and then 200 MB, and
- * clamping those to what the heap can back left it sub-allocating across a
- * range it believed it owned, walking past the top of RAM and aliasing low
- * memory through the mirrors.
- *
- * So reservations come from the mapped space *above* RAM instead. Those pages
- * are already backed and distinct, nothing else hands them out, and a commit
- * inside one is a no-op because it is real memory already.
- *
- * Returns 0 when the mapping is no larger than RAM -- the default for titles
- * that never call xbox_SetMapSize -- which leaves the old behaviour untouched.
- *
- * ponytail: a bump allocator with no free. A reservation is address space, the
- * range is large, and a title that reserves and releases repeatedly would need
- * a real allocator; none has yet.
- */
-static uint32_t g_reserve_next;
-
-uint32_t xbox_ReserveAlloc(uint32_t size, uint32_t align)
-{
-    uint32_t base;
-
-    if (g_memory_size <= g_xbox_total_ram || size == 0)
-        return 0;
-    if (!align)
-        align = 4096;
-    if (!g_reserve_next)
-        g_reserve_next = (uint32_t)g_xbox_total_ram;
-
-    base = (g_reserve_next + align - 1) & ~(align - 1);
-    if ((size_t)base + size > g_memory_size)
-        return 0;
-    g_reserve_next = base + size;
-    return base;
 }
 
 BOOL xbox_IsXboxAddress(uintptr_t address)
@@ -3090,79 +2456,335 @@ void xbox_FreeThreadStack(uint32_t stack_top)
         g_thread_stacks_used--;
 }
 
-/* Bump allocator over the contiguous window mapped at XBOX_CONTIG_BASE.
+/* The contiguous arena: physical XBOX_CONTIG_RESERVED_LOW up to the megabyte
+ * below XBOX_CONTIG_SIZE that GPU instance memory is claimed from.
  *
  * MmAllocateContiguousMemory hands back physical memory, and on Xbox physical
  * page P is visible at 0x80000000 + P. Drivers rely on that being an exact
  * round trip: Xbox D3D writes its pushbuffer position to the NV2A as
  * `VA & 0x0FFFFFFF` and reads the GPU's position back as `GET | 0x80000000`,
- * then compares the two. That holds for any address in this window and for
- * nothing in the general heap, whose position depends on what the title
- * reserved first -- Half-Life 2 reserves 128 MB and then 200 MB before D3D
- * allocates its pushbuffer, which put the buffer at 0x15782000 and left the
- * engine comparing 0x857844C0 against it forever.
+ * then compares the two. That holds for an address in the first 256 MB of
+ * this window and for nothing in the general heap.
  *
- * Grows up from the base; XBOX_GPU_INSTANCE_DEFAULT is carved off the top by
- * the GPU-instance bridge, so the two do not meet until the window is full.
- * Never freed: contiguous blocks are framebuffers and pushbuffers, which a
- * title allocates once.
+ * Lowest address first, and blocks are given back (MmFreeContiguousMemory):
+ * it was a bump pointer that never freed, so a title that creates and
+ * releases textures walked up the window until it ran out.
  *
  * Starts above the low 64 KB of physical memory, which the retail kernel
  * never hands out. XAPI's USB driver (USBD_AllocateMemory) carves its device
  * descriptors straight out of physical page 0 at 0x80000000..0x80000FFF
  * without asking the allocator, so returning that page to the title put
  * Buffy: Chaos Bleeds' 6 MB engine heap underneath the USB device table and
- * the first USB device constructed overwrote the heap's free list. */
+ * the first USB device constructed overwrote the heap's free list.
+ *
+ * The books are kept on the host side (two sorted arrays), not in the blocks:
+ * the memory is the title's, and uncommitted until it is handed out. */
 #define XBOX_CONTIG_RESERVED_LOW 0x10000u
-static uint32_t g_contig_next = XBOX_CONTIG_BASE + XBOX_CONTIG_RESERVED_LOW;
+
+typedef struct { uint32_t lo, hi; } ContigRange;     /* physical [lo, hi) */
+static ContigRange *g_cfree, *g_cused;               /* each sorted by lo */
+static int g_cfree_n, g_cfree_cap, g_cused_n, g_cused_cap;
+static uint32_t g_contig_high = XBOX_CONTIG_RESERVED_LOW;   /* highest end ever handed out */
+static uint32_t g_contig_used;
+
+/* Ranges a title pinned at a physical address it chose
+ * (MmAllocateContiguousMemoryEx with lowest..highest one allocation wide). */
+static ContigRange g_contig_pinned[16];
+static int g_contig_pinned_n;
+
+static int crange_insert(ContigRange **arr, int *n, int *cap, int at, uint32_t lo, uint32_t hi)
+{
+    if (*n == *cap) {
+        int ncap = *cap ? *cap * 2 : 256;
+        ContigRange *p = (ContigRange *)realloc(*arr, (size_t)ncap * sizeof(ContigRange));
+        if (!p)
+            return 0;
+        *arr = p;
+        *cap = ncap;
+    }
+    memmove(*arr + at + 1, *arr + at, (size_t)(*n - at) * sizeof(ContigRange));
+    (*arr)[at].lo = lo;
+    (*arr)[at].hi = hi;
+    (*n)++;
+    return 1;
+}
+
+static void crange_remove(ContigRange *arr, int *n, int at)
+{
+    memmove(arr + at, arr + at + 1, (size_t)(*n - at - 1) * sizeof(ContigRange));
+    (*n)--;
+}
+
+/* The first entry with lo > x. */
+static int crange_upper(const ContigRange *arr, int n, uint32_t x)
+{
+    int a = 0, b = n;
+    while (a < b) {
+        int m = (a + b) / 2;
+        if (arr[m].lo <= x)
+            a = m + 1;
+        else
+            b = m;
+    }
+    return a;
+}
+
+/* [lo, hi) is free again: into the free list, joined to its neighbours. */
+static void cfree_add(uint32_t lo, uint32_t hi)
+{
+    int i = crange_upper(g_cfree, g_cfree_n, lo);
+
+    if (i > 0 && g_cfree[i - 1].hi >= lo) {
+        if (g_cfree[i - 1].hi < hi)
+            g_cfree[i - 1].hi = hi;
+        i--;
+    } else if (!crange_insert(&g_cfree, &g_cfree_n, &g_cfree_cap, i, lo, hi)) {
+        return;                              /* (lost to the arena; no memory for the books) */
+    }
+    while (i + 1 < g_cfree_n && g_cfree[i + 1].lo <= g_cfree[i].hi) {
+        if (g_cfree[i + 1].hi > g_cfree[i].hi)
+            g_cfree[i].hi = g_cfree[i + 1].hi;
+        crange_remove(g_cfree, &g_cfree_n, i + 1);
+    }
+}
+
+/* Take [lo, hi) out of the free list, whatever part of it is there. */
+static void cfree_carve(uint32_t lo, uint32_t hi)
+{
+    int i;
+
+    for (i = 0; i < g_cfree_n; i++) {
+        ContigRange r = g_cfree[i];
+        if (r.hi <= lo || r.lo >= hi)
+            continue;
+        if (r.lo < lo && r.hi > hi) {                            /* a hole in the middle */
+            g_cfree[i].hi = lo;
+            crange_insert(&g_cfree, &g_cfree_n, &g_cfree_cap, i + 1, hi, r.hi);
+            return;
+        }
+        if (r.lo < lo) {
+            g_cfree[i].hi = lo;
+        } else if (r.hi > hi) {
+            g_cfree[i].lo = hi;
+        } else {
+            crange_remove(g_cfree, &g_cfree_n, i);
+            i--;
+        }
+    }
+}
+
+static void contig_arena_init(void)
+{
+    g_cfree_n = g_cused_n = g_contig_pinned_n = 0;
+    g_contig_used = 0;
+    g_contig_high = XBOX_CONTIG_RESERVED_LOW;
+    if (XBOX_CONTIG_SIZE > XMEM_CHUNK + XBOX_CONTIG_RESERVED_LOW)
+        cfree_add(XBOX_CONTIG_RESERVED_LOW, XBOX_CONTIG_SIZE - XMEM_CHUNK);
+}
 
 uint32_t xbox_ContiguousAlloc(uint32_t size, uint32_t alignment)
 {
-    uint32_t result;
+    uint32_t result = 0;
+    int i;
 
     if (alignment < 4096) alignment = 4096;
-    result = (g_contig_next + alignment - 1) & ~(alignment - 1);
+    size = (size + 4095u) & ~4095u;          /* whole pages, as the console's are */
+    if (!size)
+        size = 4096;
 
-    /* Leave the top of the window for GPU instance memory. */
-    if ((uint64_t)result + size >
-            (uint64_t)XBOX_CONTIG_BASE + XBOX_CONTIG_SIZE
-                - XBOX_GPU_INSTANCE_DEFAULT) {
-        fprintf(stderr, "  [CONTIG] arena exhausted (%u requested, %u of %u used)\n",
-                size, g_contig_next - XBOX_CONTIG_BASE,
-                (unsigned)XBOX_CONTIG_SIZE);
-        fflush(stderr);
-        return 0;
+    xmem_lock();
+    for (i = 0; i < g_cfree_n; i++) {
+        uint64_t lo = ((uint64_t)g_cfree[i].lo + alignment - 1) & ~(uint64_t)(alignment - 1);
+        if (lo + size > g_cfree[i].hi)
+            continue;
+        if (!contig_commit((uint32_t)lo, (uint32_t)lo + size, 1))
+            break;                           /* the host is out of memory */
+        cfree_carve((uint32_t)lo, (uint32_t)lo + size);
+        crange_insert(&g_cused, &g_cused_n, &g_cused_cap,
+                      crange_upper(g_cused, g_cused_n, (uint32_t)lo), (uint32_t)lo, (uint32_t)lo + size);
+        g_contig_used += size;
+        if ((uint32_t)lo + size > g_contig_high)
+            g_contig_high = (uint32_t)lo + size;
+        result = XBOX_CONTIG_BASE + (uint32_t)lo;
+        break;
     }
+    xmem_unlock();
 
-    g_contig_next = result + size;
-    memset((void *)((uintptr_t)result + g_memory_offset), 0, size);
+    if (!result) {
+        fprintf(stderr, "  [CONTIG] no room for %u bytes (%u of %u in use)\n",
+                size, g_contig_used, (unsigned)XBOX_CONTIG_SIZE);
+        fflush(stderr);
+    }
     return result;
 }
 
-/* How much of the window has been handed out.
+int xbox_ContiguousPin(uint32_t phys, uint32_t size)
+{
+    int ok = 0;
+
+    if (!size || (uint64_t)phys + size > XBOX_CONTIG_WINDOW)
+        return 0;
+    xmem_lock();
+    if (contig_commit(phys, phys + size, 1)) {
+        cfree_carve(phys, phys + size);      /* the arena keeps out of it */
+        if (g_contig_pinned_n < 16) {
+            g_contig_pinned[g_contig_pinned_n].lo = phys;
+            g_contig_pinned[g_contig_pinned_n].hi = phys + size;
+            g_contig_pinned_n++;
+        }
+        ok = 1;
+    }
+    xmem_unlock();
+    return ok;
+}
+
+/* The same, without the memory: the range is the caller's, and is committed
+ * a megabyte at a time as it is first touched (xbox_ContiguousFault) or
+ * asked for (xbox_ContiguousCommit). For a block far larger than what will
+ * be used of it -- a title's heap, given more than the console had. */
+int xbox_ContiguousClaim(uint32_t phys, uint32_t size)
+{
+    int ok = 0;
+
+    if (!size || !g_contig_memory || (uint64_t)phys + size > XBOX_CONTIG_WINDOW)
+        return 0;
+    xmem_lock();
+    if (g_contig_pinned_n < 16) {
+        cfree_carve(phys, phys + size);
+        g_contig_pinned[g_contig_pinned_n].lo = phys;
+        g_contig_pinned[g_contig_pinned_n].hi = phys + size;
+        g_contig_pinned_n++;
+        ok = 1;
+    }
+    xmem_unlock();
+    return ok;
+}
+
+int xbox_ContiguousCommit(uint32_t phys, uint32_t size)
+{
+    int ok;
+
+    if ((uint64_t)phys + size > XBOX_CONTIG_WINDOW)
+        return 0;
+    xmem_lock();
+    ok = contig_commit(phys, phys + size, 0);
+    xmem_unlock();
+    return ok;
+}
+
+/* An access violation at host address `addr`: was it the first touch of
+ * claimed memory? Then the megabyte is committed (zero, as new memory is)
+ * and 1 says to run the instruction again. From the fault handler. */
+int xbox_ContiguousFault(const void *addr)
+{
+    uintptr_t off = (uintptr_t)addr - (uintptr_t)g_contig_memory;
+    uint32_t phys;
+    int i, ok = 0;
+
+    if (!g_contig_memory || (uintptr_t)addr < (uintptr_t)g_contig_memory || off >= XBOX_CONTIG_WINDOW)
+        return 0;
+    phys = (uint32_t)off;
+    /* (no lock taken to look: the handler may have interrupted its holder,
+     * and the pinned list only changes at start-up) */
+    for (i = 0; i < g_contig_pinned_n; i++)
+        if (phys >= g_contig_pinned[i].lo && phys < g_contig_pinned[i].hi)
+            break;
+    if (i == g_contig_pinned_n || g_contig_committed[phys >> XMEM_CHUNK_SHIFT] == 1)
+        return 0;
+    if (InterlockedExchange(&g_xmem_lock, 1) == 0) {
+        ok = contig_commit(phys & ~(XMEM_CHUNK - 1), (phys & ~(XMEM_CHUNK - 1)) + XMEM_CHUNK, 0);
+        InterlockedExchange(&g_xmem_lock, 0);
+    } else {
+        Sleep(0);                            /* someone is committing: try the instruction again */
+        ok = 1;
+    }
+    return ok;
+}
+
+int xbox_ContiguousFree(uint32_t va)
+{
+    uint32_t phys = va - XBOX_CONTIG_BASE;
+    int i, found = 0;
+
+    if (va < XBOX_CONTIG_BASE || phys >= XBOX_CONTIG_WINDOW)
+        return 0;
+    xmem_lock();
+    i = crange_upper(g_cused, g_cused_n, phys) - 1;
+    if (i >= 0 && g_cused[i].lo == phys) {
+        ContigRange r = g_cused[i];
+        crange_remove(g_cused, &g_cused_n, i);
+        g_contig_used -= r.hi - r.lo;
+        cfree_add(r.lo, r.hi);
+        found = 1;
+    } else {
+        for (i = 0; i < g_contig_pinned_n; i++) {
+            if (g_contig_pinned[i].lo != phys)
+                continue;
+            /* Back to the arena, the part of it that is the arena's. */
+            {
+                uint32_t lo = g_contig_pinned[i].lo, hi = g_contig_pinned[i].hi;
+                uint32_t top = XBOX_CONTIG_SIZE - XMEM_CHUNK;
+                if (lo < XBOX_CONTIG_RESERVED_LOW) lo = XBOX_CONTIG_RESERVED_LOW;
+                if (hi > top) hi = top;
+                if (lo < hi)
+                    cfree_add(lo, hi);
+                /* What was above the arena is nobody's now. */
+                if (g_contig_pinned[i].hi > XBOX_CONTIG_SIZE)
+                    contig_decommit(g_contig_pinned[i].lo > XBOX_CONTIG_SIZE ? g_contig_pinned[i].lo : XBOX_CONTIG_SIZE,
+                                    g_contig_pinned[i].hi);
+            }
+            g_contig_pinned[i] = g_contig_pinned[--g_contig_pinned_n];
+            found = 1;
+            break;
+        }
+    }
+    xmem_unlock();
+    return found;
+}
+
+uint32_t xbox_ContiguousBlockSize(uint32_t va)
+{
+    uint32_t phys = va - XBOX_CONTIG_BASE, size = 0;
+    int i;
+
+    if (va < XBOX_CONTIG_BASE || phys >= XBOX_CONTIG_WINDOW)
+        return 0;
+    xmem_lock();
+    i = crange_upper(g_cused, g_cused_n, phys) - 1;
+    if (i >= 0 && phys < g_cused[i].hi)
+        size = g_cused[i].hi - phys;
+    else
+        for (i = 0; i < g_contig_pinned_n; i++)
+            if (phys >= g_contig_pinned[i].lo && phys < g_contig_pinned[i].hi)
+                size = g_contig_pinned[i].hi - phys;
+    xmem_unlock();
+    return size;
+}
+
+/* The highest physical address the arena has handed out so far.
  *
  * Lets a caller holding a physical address decide whether it names contiguous
  * memory this runtime allocated. The pushbuffer executor needs exactly that:
  * a surface offset is physical, and only the window makes it addressable. */
 uint32_t xbox_ContiguousAllocatedBytes(void)
 {
-    return g_contig_next - XBOX_CONTIG_BASE;
+    return g_contig_high;
 }
 
-/* Ranges a title pinned at a physical address it chose
- * (MmAllocateContiguousMemoryEx with lowest..highest one allocation wide).
- * They sit in the window too, but not below the bump allocator's mark, so
- * the high-water test above misses them. */
-static struct { uint32_t lo, hi; } g_contig_pinned[16];
-static int g_contig_pinned_n;
+uint32_t xbox_ContiguousUsedBytes(void)
+{
+    return g_contig_used;
+}
 
+uint64_t xbox_ContiguousCommittedBytes(void)
+{
+    return g_contig_committed_bytes;
+}
+
+/* Kept for callers that pin by writing the block themselves. */
 void xbox_ContiguousNotePinned(uint32_t phys, uint32_t size)
 {
-    if (g_contig_pinned_n < 16) {
-        g_contig_pinned[g_contig_pinned_n].lo = phys;
-        g_contig_pinned[g_contig_pinned_n].hi = phys + size;
-        g_contig_pinned_n++;
-    }
+    (void)xbox_ContiguousPin(phys, size);
 }
 
 int xbox_ContiguousIsPinned(uint32_t phys)
@@ -3174,8 +2796,7 @@ int xbox_ContiguousIsPinned(uint32_t phys)
     return 0;
 }
 
-
-uint32_t xbox_HeapAlloc(uint32_t size, uint32_t alignment)
+static uint32_t heap_alloc_locked(uint32_t size, uint32_t alignment)
 {
     uint32_t result;
 
@@ -3210,7 +2831,7 @@ uint32_t xbox_HeapAlloc(uint32_t size, uint32_t alignment)
     /* Align the next pointer */
     result = (g_heap_next + alignment - 1) & ~(alignment - 1);
 
-    if (result + size > XBOX_HEAP_TOP) {
+    if ((uint64_t)result + size > XBOX_HEAP_TOP || !low_commit(result + size)) {
         fprintf(stderr, "xbox_HeapAlloc: out of memory (requested %u, used %u/%u)\n",
                 size, g_heap_next - XBOX_HEAP_BASE,
                 (unsigned)(XBOX_HEAP_TOP - XBOX_HEAP_BASE));
@@ -3271,6 +2892,16 @@ uint32_t xbox_HeapAlloc(uint32_t size, uint32_t alignment)
     return result;
 }
 
+uint32_t xbox_HeapAlloc(uint32_t size, uint32_t alignment)
+{
+    uint32_t va;
+
+    xmem_lock();
+    va = heap_alloc_locked(size, alignment);
+    xmem_unlock();
+    return va;
+}
+
 /* How big is the block at this guest address?
  *
  * MmQueryAllocationSize and ExQueryPoolBlockSize both ask this, and both used
@@ -3288,19 +2919,25 @@ uint32_t xbox_HeapBlockSize(uint32_t xbox_va)
 {
     int i;
 
+    uint32_t size = 0;
+
     if (!xbox_va)
         return 0;
+    xmem_lock();
     for (i = 0; i < g_heap_block_count; i++) {
         if (g_heap_blocks[i].free)
             continue;
         if (xbox_va >= g_heap_blocks[i].addr &&
-            xbox_va <  g_heap_blocks[i].addr + g_heap_blocks[i].size)
-            return g_heap_blocks[i].size - (xbox_va - g_heap_blocks[i].addr);
+            xbox_va <  g_heap_blocks[i].addr + g_heap_blocks[i].size) {
+            size = g_heap_blocks[i].size - (xbox_va - g_heap_blocks[i].addr);
+            break;
+        }
     }
-    return 0;
+    xmem_unlock();
+    return size;
 }
 
-void xbox_HeapFree(uint32_t xbox_va)
+static void heap_free_locked(uint32_t xbox_va)
 {
     static int frees = 0, matched = 0;
 
@@ -3344,7 +2981,9 @@ void xbox_HeapFree(uint32_t xbox_va)
     }
 }
 
-HANDLE xbox_GetMappingHandle(void)
+void xbox_HeapFree(uint32_t xbox_va)
 {
-    return g_mapping_handle;
+    xmem_lock();
+    heap_free_locked(xbox_va);
+    xmem_unlock();
 }

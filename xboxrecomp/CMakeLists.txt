@@ -8,9 +8,6 @@ project(xboxrecomp VERSION 0.9.0 LANGUAGES C CXX)
 # Libraries:
 #   xbox_kernel    - Xbox kernel replacement layer (147 imports → Win32)
 #   xbox_d3d8      - D3D8 → D3D11 graphics compatibility
-#   xbox_dsound    - DirectSound → software mixer compatibility
-#   xbox_input     - Xbox gamepad → XInput compatibility
-#   xbox_apu       - MCPX APU audio emulation (extracted from xemu)
 #   xbox_nv2a      - NV2A GPU emulation (extracted from xemu)
 
 set(CMAKE_C_STANDARD 11)
@@ -37,21 +34,8 @@ add_subdirectory(src/kernel)
 # Graphics: D3D8 → D3D11 compatibility layer
 add_subdirectory(src/d3d)
 
-# Audio: DirectSound → software mixer compatibility
-add_subdirectory(src/audio)
-
-# Audio: MCPX APU hardware emulation (voice processor, DSP)
-add_subdirectory(src/apu)
-
 # GPU: NV2A hardware emulation (register handlers, MMIO, push buffer)
 add_subdirectory(src/nv2a)
-
-# USB: MCPX OHCI host controllers. A title's XAPI is statically linked and
-# drives these registers directly, so a pad only exists if they do.
-add_subdirectory(src/usb)
-
-# Input: Xbox gamepad → XInput
-add_subdirectory(src/input)
 
 # GPU layer: the renderer's backends (Direct3D 11, Vulkan) and the
 # HLSL -> SPIR-V compiler the Vulkan one uses
@@ -67,10 +51,6 @@ add_library(xboxrecomp INTERFACE)
 target_link_libraries(xboxrecomp INTERFACE
     xbox_kernel
     xbox_d3d8
-    xbox_dsound
-    xbox_input
-    xbox_usb
-    xbox_apu
     xbox_nv2a
     xbox_video
 )
