@@ -138,12 +138,16 @@ NTSTATUS __stdcall xbox_MmQueryStatistics(PXBOX_MM_STATISTICS MemoryStatistics)
     memset(MemoryStatistics, 0, sizeof(XBOX_MM_STATISTICS));
     MemoryStatistics->Length = sizeof(XBOX_MM_STATISTICS);
 
-    /* Xbox has 64MB RAM. Report plausible values. */
-    ULONG page_size = 4096;
-    MemoryStatistics->TotalPhysicalPages = 64 * 1024 * 1024 / page_size; /* 16384 pages */
-    MemoryStatistics->AvailablePages = (ULONG)(ms.ullAvailPhys / page_size);
-    if (MemoryStatistics->AvailablePages > MemoryStatistics->TotalPhysicalPages)
-        MemoryStatistics->AvailablePages = MemoryStatistics->TotalPhysicalPages / 2;
+    /* What the host has, as far as a 32-bit title can be given it: the
+     * contiguous window (2000 MB) is the most it could ever be handed. It
+     * used to say 64 MB with half of it free, whatever was really there. */
+    {
+        const ULONGLONG page_size = 4096, most = XBOX_CONTIG_WINDOW;
+        ULONGLONG total = ms.ullTotalPhys < most ? ms.ullTotalPhys : most;
+        ULONGLONG avail = ms.ullAvailPhys < total ? ms.ullAvailPhys : total;
+        MemoryStatistics->TotalPhysicalPages = (ULONG)(total / page_size);
+        MemoryStatistics->AvailablePages = (ULONG)(avail / page_size);
+    }
 
     return STATUS_SUCCESS;
 }
@@ -180,7 +184,7 @@ ULONG_PTR __stdcall xbox_MmGetPhysicalAddress(PVOID BaseAddress)
      */
     uint32_t va = (uint32_t)(uintptr_t)BaseAddress;
     return (ULONG_PTR)((va >= XBOX_CONTIG_BASE &&
-                        (uint64_t)va < (uint64_t)XBOX_CONTIG_BASE + XBOX_CONTIG_SIZE)
+                        (uint64_t)va < (uint64_t)XBOX_CONTIG_BASE + XBOX_CONTIG_WINDOW)
                      ? va - XBOX_CONTIG_BASE : va);
 }
 

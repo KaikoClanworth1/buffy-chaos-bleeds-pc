@@ -29,7 +29,7 @@
 #include <string.h>
 
 #include "recomp/gen/recomp_types.h"
-#include "../../xboxrecomp/src/input/xinput_xbox.h"
+#include "buffy_xpad.h"
 #include <xinput.h>
 #include <math.h>
 #include <stdio.h>

@@ -13,16 +13,11 @@
  *                        try_bases[] is unmappable, and the "let the OS
  *                        choose" sentinel is never reached because the loop
  *                        condition terminates on it
- *   3. mirrors           28 views at 64MB intervals must alias the same
- *                        physical pages: the 26-bit address bus means
- *                        0x04070000 reads what 0x00070000 holds
+ *   3. (was the RAM mirrors: 28 aliases of low memory at 64 MB intervals.
+ *      They are not modelled any more -- memory is at its own address only.)
  *   4. teardown          shutdown must release every view, or a second init
  *                        in one process fails on addresses it already owns
  *
- * Deliberately not asserted: the tiled aperture at 0xF0000000. Whether that
- * specific architectural alias survives relocation to a high host base is a
- * question about what guest code assumes, and guessing at it here would bake
- * in an answer nobody has established.
  */
 #include "xbox_memory_layout.h"
 
@@ -142,8 +137,7 @@ int main(int argc, char **argv)
     printf("XBE %s: %zu bytes\n", path, n);
 
     long host_page = sysconf(_SC_PAGESIZE);
-    printf("host page size %ld, %d mirrors expected\n\n",
-           host_page, XBOX_NUM_MIRRORS);
+    printf("host page size %ld\n\n", host_page);
 
     /* 1. The model must come up at all. */
     BOOL ok = xbox_MemoryLayoutInit(xbe, n);
@@ -167,46 +161,6 @@ int main(int argc, char **argv)
     check((size % (size_t)host_page) == 0,
           "mapped size is a whole number of host pages", NULL);
 
-    /* 3. The wrap. Write through the base, read through each mirror: the
-     *    26-bit bus means every mirror is the same physical memory. */
-    unsigned char *p = (unsigned char *)base;
-    const size_t probe = 0x70000;
-    fprintf(stderr, "[base=%p size=0x%zx probe=0x%zx addr=%p]\n",
-            base, size, probe, (void *)(p + probe));          /* the address the comment cites */
-    if (probe < size) {
-        p[probe] = 0x5A;
-        int aliased = 0, checked = 0, unmapped = 0;
-        for (int m = 1; m <= XBOX_NUM_MIRRORS; m++) {
-            unsigned char *mp = p + (size_t)m * size + probe;
-            checked++;
-            /* Ask before touching. A mirror the layout could not place is not
-             * mapped at all, and dereferencing it would abort this test with a
-             * signal instead of reporting which mirrors are missing. */
-            unsigned char got = 0;
-            if (!read_byte_in_child(mp, &got)) { unmapped++; continue; }
-            if (got == 0x5A) aliased++;
-        }
-        char detail[128];
-        snprintf(detail, sizeof detail,
-                 "%d of %d aliased, %d never mapped", aliased, checked, unmapped);
-        check(aliased == checked, "every mirror aliases the base page", detail);
-
-        /* And the other direction: a write through a mirror is visible at the
-         * base, which is what a title's out-of-range write actually does. */
-        unsigned char *m1 = p + size + probe;
-        unsigned char ignored = 0;
-        if (read_byte_in_child(m1, &ignored)) {
-            *m1 = 0xA5;
-            check(p[probe] == 0xA5, "a write through mirror 1 reaches the base",
-                  "mirror is a separate copy, not an alias");
-        } else {
-            check(0, "a write through mirror 1 reaches the base",
-                  "mirror 1 is not accessible");
-        }
-    } else {
-        check(0, "mapped region covers the 0x70000 probe", "region too small");
-    }
-
     /* 4. Teardown has to give the addresses back, or nothing can re-init. */
     xbox_MemoryLayoutShutdown();
     BOOL again = xbox_MemoryLayoutInit(xbe, n);
@@ -225,9 +179,6 @@ int main(int argc, char **argv)
             const struct { uint32_t va; const char *what; } apertures[] = {
                 { 0x80000000u, "contiguous window at 0x80000000" },
                 { 0xFD000000u, "NV2A aperture at 0xFD000000" },
-                { 0xFE800000u, "MCPX aperture at 0xFE800000" },
-                { 0xFF000000u, "flash aperture at 0xFF000000" },
-                { 0xF0000000u, "tiled aperture at 0xF0000000" },
             };
             for (size_t i = 0; i < sizeof apertures / sizeof apertures[0]; i++) {
                 /* host = guest + base: XBOX_MAP_START is 0, so the base

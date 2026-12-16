@@ -703,14 +703,11 @@ static void bridge_MmAllocateContiguousMemoryEx(void)
      * and leaves its whole memory map wrong.
      */
     if (low && high >= low && (high - low + 1) <= size + 0x1000) {
-        xbox_va = XBOX_PHYSICAL_MIRROR_BASE + low;
-        xbox_ContiguousNotePinned(low, size);
-
-        /* The console hands out zeroed pages here, and titles rely on it:
-         * pool headers and free-list roots are assumed clear, so whatever the
-         * backing view happened to contain shows up later as structures that
-         * are "allocated" but full of garbage. */
-        memset((void *)((uintptr_t)xbox_va + g_xbox_mem_offset), 0, size);
+        /* Committed and zeroed there: the console hands out zeroed pages,
+         * and titles rely on it -- pool headers and free-list roots are
+         * assumed clear. Anywhere in the window will do, above the arena
+         * too; 0 when the address is outside it or the host has no memory. */
+        xbox_va = xbox_ContiguousPin(low, size) ? XBOX_PHYSICAL_MIRROR_BASE + low : 0;
 
         if (KERNEL_LOG_ON_HALF()) {
             fprintf(stderr, "  [KERNEL] MmAllocateContiguousMemoryEx: size=%u "
@@ -740,7 +737,8 @@ static void bridge_MmAllocateContiguousMemoryEx(void)
 static void bridge_MmFreeContiguousMemory(void)
 {
     uint32_t addr = STACK_ARG(0);
-    xbox_HeapFree(addr);
+    if (!xbox_ContiguousFree(addr))
+        xbox_HeapFree(addr);
     g_eax = 0;
 }
 
@@ -782,38 +780,6 @@ static void bridge_NtAllocateVirtualMemory(void)
      * so MEM_COMMIT on an already-reserved region is a no-op.
      * Only allocate new memory when MEM_RESERVE is requested.
      */
-    /* An address above physical RAM is not free memory -- it aliases.
-     *
-     * The runtime maps 64 MB and then mirrors it at 64 MB intervals,
-     * because real Xbox RAM wraps on a 26-bit address bus. So a guest that
-     * sub-allocates past the top of RAM does not get fresh pages, it gets
-     * low memory that something else already owns, and the two quietly
-     * share storage. Half-Life 2 put a CUtlRBTree element array at
-     * 0x0CB80000, which aliases 0x00B80000; other regions it took land
-     * inside the live heap (0x05B80000 -> 0x01B80000).
-     *
-     * Real hardware wraps *physical* addresses while translating virtual
-     * ones, so this never happens there. Modelling every guest address as
-     * physical is the gap, and that is a bigger change than a bridge fix.
-     * Until then, say so: silent aliasing surfaces as corrupted data
-     * structures far from here, which is the worst way to find it.
-     */
-    if (base_hint >= (g_xbox_map_size ? g_xbox_map_size : g_xbox_total_ram)) {
-        static unsigned warned;
-        if (warned++ < 8)
-            fprintf(stderr,
-                    "  [KERNEL] WARNING: allocation at 0x%08X is above "
-                    "%u MB mapped; it aliases 0x%08X\n",
-                    base_hint,
-                    (unsigned)((g_xbox_map_size ? g_xbox_map_size
-                                                : g_xbox_total_ram)
-                               / (1024 * 1024)),
-                    (uint32_t)(base_hint % (g_xbox_map_size
-                                            ? g_xbox_map_size
-                                            : g_xbox_total_ram)));
-        fflush(stderr);
-    }
-
     if (base_hint != 0 && (alloc_type & 0x2000) == 0) {
         /* MEM_COMMIT only, on an already-reserved region.
          * The memory is already committed by our bump allocator.
@@ -850,25 +816,6 @@ static void bridge_NtAllocateVirtualMemory(void)
      * commits little, and it fails loudly and later rather than silently and
      * at startup if one does not. */
     uint32_t xbox_va = xbox_HeapAlloc(size, 4096);
-    if (!xbox_va && (alloc_type & 0x2000) && !(alloc_type & 0x1000)) {
-        /* A pure reservation too big for the heap. Take it from the mapped
-         * space above RAM, where it costs no heap and the pages are distinct.
-         *
-         * Clamping instead -- handing back a fraction of what was asked for --
-         * is what broke Half-Life 2. It reserves 128 MB and then 200 MB, got
-         * 32 MB and 12.5 MB, and then sub-allocated across the range it
-         * believed it owned. That walks past the top of RAM, where the mirrors
-         * alias low memory, so its containers quietly shared storage with the
-         * live heap. Granting the full range is both more honest and less
-         * damaging. Returns 0 unless the title asked for a mapping larger than
-         * RAM, so nothing changes for titles that did not. */
-        xbox_va = xbox_ReserveAlloc(size, 4096);
-        if (xbox_va) {
-            fprintf(stderr, "  [KERNEL] NtAllocateVirtualMemory: reserve of %u"
-                            " granted at 0x%08X above RAM\n", size, xbox_va);
-            fflush(stderr);
-        }
-    }
     if (!xbox_va && (alloc_type & 0x2000) && !(alloc_type & 0x1000)) {
         uint32_t want = size;
         while (want > 0x10000 && !xbox_va) {
@@ -949,8 +896,8 @@ static void bridge_NtQueryVirtualMemory(void)
     BRIDGE_MEM32(info_va + 0x14) = 0x04;               /* Protect */
     BRIDGE_MEM32(info_va + 0x18) = 0x20000;            /* MEM_PRIVATE */
 
-    if (page_base >= g_xbox_code_lo && page_base < XBOX_TOTAL_RAM) {
-        BRIDGE_MEM32(info_va + 0x0C) = XBOX_TOTAL_RAM - page_base; /* RegionSize */
+    if (page_base >= g_xbox_code_lo && page_base < xbox_GetMappedSize()) {
+        BRIDGE_MEM32(info_va + 0x0C) = (uint32_t)(xbox_GetMappedSize() - page_base); /* RegionSize */
         BRIDGE_MEM32(info_va + 0x10) = 0x1000;         /* MEM_COMMIT */
     } else {
         BRIDGE_MEM32(info_va + 0x0C) = 0x1000;
@@ -975,8 +922,14 @@ static void bridge_NtFreeVirtualMemory(void)
     uint32_t size_ptr = STACK_ARG(1);
     uint32_t free_type = STACK_ARG(2);
 
-    g_eax = (uint32_t)xbox_NtFreeVirtualMemory(
-        XBOX_TO_NATIVE(base_ptr), XBOX_TO_NATIVE(size_ptr), free_type);
+    /* The region came from the heap (NtAllocateVirtualMemory above), which
+     * commits what it hands out: a decommit has nothing to do, and a release
+     * gives the block back. (This used to pass the guest's pointers to the
+     * host's VirtualFree, which refused them, so nothing was ever freed.) */
+    (void)size_ptr;
+    if ((free_type & 0x8000) && base_ptr)          /* MEM_RELEASE */
+        xbox_HeapFree(BRIDGE_MEM32(base_ptr));
+    g_eax = 0;                                     /* STATUS_SUCCESS */
 }
 
 /* ── ExAllocatePool / ExAllocatePoolWithTag (ordinals 15, 16) ─
@@ -4032,7 +3985,9 @@ static void bridge_MmLockUnlockBufferPages(void)
  */
 static void bridge_MmQueryAllocationSize(void)
 {
-    g_eax = xbox_HeapBlockSize(STACK_ARG(0));
+    g_eax = xbox_ContiguousBlockSize(STACK_ARG(0));
+    if (!g_eax)
+        g_eax = xbox_HeapBlockSize(STACK_ARG(0));
 }
 
 /* ── NtCreateMutant (ordinal 192, 3 args) */
