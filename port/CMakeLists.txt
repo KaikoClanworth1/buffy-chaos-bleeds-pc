@@ -61,7 +61,6 @@ set(GAME_SOURCES
     src/buffy_frame.c
     src/buffy_settings.c
     src/buffy_menu.c
-    src/buffy_gpuwait.c
     src/buffy_mods.c
     src/buffy_sfxtrace.c
     src/buffy_export.c
@@ -73,6 +72,7 @@ set(GAME_SOURCES
     src/buffy_saves.c
     src/buffy_savefmt.c
     src/buffy_native.c
+    src/buffy_d3d.c
 )
 
 add_executable(${PROJECT_NAME} WIN32

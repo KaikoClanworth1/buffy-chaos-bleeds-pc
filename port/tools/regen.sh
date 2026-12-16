@@ -6,19 +6,22 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 PORT="$ROOT/port"
 TK="$ROOT/xboxrecomp"
 GF="$TK/game_files"
+# In a git worktree the game data (game_files/, GAME/) is in the main checkout.
+DATA="$ROOT"
+[ -d "$DATA/game_files" ] || DATA="$(cd "$(git -C "$ROOT" rev-parse --git-common-dir)/.." && pwd)"
 mkdir -p "$GF"
 # The XBE from your own disc (the launcher's Install puts the disc in game_files/).
 if [ ! -f "$GF/default.xbe" ]; then
-    for x in "$ROOT/game_files/DEFAULT.XBE" "$ROOT/game_files/default.xbe"; do
+    for x in "$DATA/game_files/DEFAULT.XBE" "$DATA/game_files/default.xbe"; do
         [ -f "$x" ] && cp "$x" "$GF/default.xbe" && break
     done
 fi
 [ -f "$GF/default.xbe" ] || { echo "No default.xbe: install the game from your disc image into game_files/ first"; exit 1; }
-[ -f "$ROOT/game_files/Buffy.map" ] || { echo "No game_files/Buffy.map (it is on the game disc)"; exit 1; }
+[ -f "$DATA/game_files/Buffy.map" ] || { echo "No game_files/Buffy.map (it is on the game disc)"; exit 1; }
 cd "$TK"
 
 python -m tools.xbe_parser "$GF/default.xbe" --json "$GF/default_analysis.json" > /dev/null
-python "$PORT/tools/map_seeds.py" "$ROOT/game_files/Buffy.map" "$GF/default_analysis.json" "$GF"
+python "$PORT/tools/map_seeds.py" "$DATA/game_files/Buffy.map" "$GF/default_analysis.json" "$GF"
 python -m tools.disasm "$GF/default.xbe" --force --seed-functions "$GF/map_seeds.json" > /dev/null
 
 # DOLBY is DSP microcode, not x86.

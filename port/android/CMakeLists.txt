@@ -73,7 +73,7 @@ target_compile_options(buffy_gen PRIVATE -O2 -w -fshort-wchar)
 # Android counterparts are src/android_*.c)
 set(PORT_SOURCES
     main.c buffy_crt.c buffy_d3dx.c buffy_frame.c buffy_settings.c buffy_menu.c
-    buffy_gpuwait.c buffy_mods.c buffy_sfxtrace.c buffy_preload.c
+    buffy_d3d.c buffy_mods.c buffy_sfxtrace.c buffy_preload.c
     buffy_saves.c buffy_savefmt.c buffy_native.c buffy_dsound.c buffy_input.c buffy_import.c)
 # not here: buffy_movie.c (src/android_movie.c); (src/android_stubs.c) buffy_export.c buffy_debug.c
 # buffy_profile.c buffy_xbecheck.c buffy_platform.c

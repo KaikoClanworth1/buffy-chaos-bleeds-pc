@@ -27,6 +27,7 @@
 
 #include "recomp/gen/recomp_types.h"
 #include "buffy_settings.h"
+#include "buffy_d3d.h"
 #include "gpu.h"                  /* the GPU layer (xboxrecomp/src/gpu) */
 
 int  nv2a_gpu_native_begin(void);
@@ -110,33 +111,10 @@ static int fb_ready(void)
 #define D3D_DIRTY_FLAGS    0x145038u
 #define D3D_TEXTURE_STATE  0x145040u        /* [4 stages][32] DWORDs */
 #define D3D_RENDER_STATE   0x145240u        /* DWORD per state; 0..91 "simple" */
-#define D3D_PDEVICE        0x1454D8u
-#define D3D_STREAMS        0x147560u        /* 16 x { stride, ?, vertex buffer } */
+
 #define D3D_SIMPLE_ENCODE  0x1962C8u        /* simple state -> NV2A method */
 #define D3D_SIMPLE_COUNT   92
-#define DEV_TEXTURES       0xB68u           /* device: bound texture per stage */
-#define DEV_VSHADER        0x37Cu           /* device: current vertex shader */
-#define D3D_RS_ZENABLE     0x14547Cu        /* D3D__RenderState[D3DRS_ZENABLE] */
-
-/* The W-buffer's depth range: what D3D's CommonSetViewport computes for
- * W mode and hands the GPU as NV097_SET_CLIP_MIN/MAX (0x0394, 0x0398) --
- * written only into the pushbuffer, so read back from what it just wrote.
- * Kept from the last time W mode was on (Swap sets a Z range for its own
- * copy in between). 0, 0 until then. */
-static float s_wclip[2];
-
-void D3D_CommonSetViewport_001368E0_orig(void);
-void D3D_CommonSetViewport_001368E0(void)
-{
-    D3D_CommonSetViewport_001368E0_orig();         /* returns the pushbuffer position after its writes */
-    if (MEM32(D3D_RS_ZENABLE) == 2 && g_eax >= 12 && MEM32(g_eax - 12) == 0x80394u) {
-        float mn = MEMF(g_eax - 8), mx = MEMF(g_eax - 4);
-        if (mn > 0.0f && mx > mn) {
-            s_wclip[0] = mn;
-            s_wclip[1] = mx;
-        }
-    }
-}
+uint32_t xbox_HeapAlloc(uint32_t size, uint32_t alignment);
 
 enum { PATH_INDEXED, PATH_UP, PATH_BEGIN, PATH_PUSH, PATH_CLEAR, PATH_RT, PATH_COUNT };
 static const char *k_path_name[PATH_COUNT] = { "indexed", "up", "begin/end", "push", "clear", "rendertarget" };
@@ -212,7 +190,7 @@ static void log_texture(int stage, uint32_t t)
 
 static void capture(int path, uint32_t prim, uint32_t count, uint32_t data, uint32_t stride)
 {
-    uint32_t dev = MEM32(D3D_PDEVICE);
+    uint32_t dev = g_d3d.render_target;         /* (a device is up) */
     int i;
     s_count[path]++;
     if (path <= PATH_BEGIN)
@@ -227,8 +205,8 @@ static void capture(int path, uint32_t prim, uint32_t count, uint32_t data, uint
             t = nenv("BUFFY_NATIVE_DRAWS_T") ? atoi(nenv("BUFFY_NATIVE_DRAWS_T")) : -1;
         if (t >= 0 && dev && nv2a_gpu_seconds() >= (uint32_t)t && nv2a_gpu_seconds() < (uint32_t)t + 3) {
             uint32_t v[6], k;
-            v[0] = (uint32_t)path; v[1] = prim; v[2] = count; v[3] = MEM32(dev + DEV_VSHADER);
-            v[4] = MEM32(dev + DEV_TEXTURES); v[5] = MEM32(dev + DEV_TEXTURES + 4);
+            v[0] = (uint32_t)path; v[1] = prim; v[2] = count; v[3] = g_d3d.vertex_shader;
+            v[4] = g_d3d.texture[0]; v[5] = g_d3d.texture[1];
             for (k = 0; k < 6; k++)
                 g_draw_sig = (g_draw_sig ^ v[k]) * 16777619u;
             g_draw_sig_n++;
@@ -241,11 +219,11 @@ static void capture(int path, uint32_t prim, uint32_t count, uint32_t data, uint
     if (path == PATH_UP)
         fprintf(stderr, " data %08X stride %u", data, stride);
     if (path == PATH_INDEXED) {
-        fprintf(stderr, " idx %08X s0 %08X/%u", data, MEM32(D3D_STREAMS + 8), MEM32(D3D_STREAMS));
+        fprintf(stderr, " idx %08X s0 %08X/%u", data, g_d3d.stream[0].vb, g_d3d.stream[0].stride);
     }
-    fprintf(stderr, " vs %08X", MEM32(dev + DEV_VSHADER));
+    fprintf(stderr, " vs %08X", g_d3d.vertex_shader);
     for (i = 0; i < 4; i++)
-        log_texture(i, MEM32(dev + DEV_TEXTURES + i * 4));
+        log_texture(i, g_d3d.texture[i]);
     /* the states that most change a draw's look, by their NV2A method */
     fprintf(stderr, " | zfunc %X blend %u src %X dst %X atest %u aref %02X",
             MEM32(D3D_RENDER_STATE + 57 * 4), MEM32(D3D_RENDER_STATE + 59 * 4), MEM32(D3D_RENDER_STATE + 62 * 4),
@@ -256,7 +234,7 @@ static void capture(int path, uint32_t prim, uint32_t count, uint32_t data, uint
          * for working out their layouts */
         static int dumped[PATH_COUNT];
         if (nenv("BUFFY_NATIVE_DUMP") && dumped[path]++ < 2) {
-            uint32_t vs = MEM32(dev + DEV_VSHADER), k;
+            uint32_t vs = g_d3d.vertex_shader, k;
             fprintf(stderr, "  vshader %08X:", vs);
             for (k = 0; vs && k < 0x60; k += 4)
                 fprintf(stderr, "%s%08X", k % 32 ? " " : "\n    ", MEM32(vs + k));
@@ -350,12 +328,6 @@ void nv2a_native_const(uint32_t slot, const float *v, uint32_t vectors);
 void nv2a_native_stats(unsigned long long out[4]);
 uint32_t nv2a_native_resolve(uint32_t phys);
 
-#define DEV_PSHADER        0x36Cu           /* device: current pixel shader, 0 = texture stages */
-#define DEV_VP_START       0x384u           /* device: program start slot */
-#define DEV_INPUT          0x6E0u           /* device: SetVertexShaderInput override */
-#define DEV_INPUT_STREAMS  0x6E8u           /* ... its streams { VB, stride, offset } */
-#define D3D_ATTR_REMAP     0x26CB40u        /* attribute -> vertex shader slot */
-#define DIRTY_INPUT        0x40000000u      /* the override is in force */
 
 static uint32_t s_cur_rt, s_backbuffer;     /* render target now; the one shown at Swap */
 
@@ -459,29 +431,27 @@ static unsigned s_skipped_rt;
 /* The vertex shader's attributes, as the D3D library would program them. */
 static void native_attrs(NativeDraw *d, uint32_t dev, uint32_t up_data, uint32_t up_stride)
 {
-    uint32_t vs = MEM32(dev + DEV_VSHADER), flags = vs ? MEM32(vs + 4) : 0;
+    uint32_t vs = g_d3d.vertex_shader, flags = vs ? MEM32(vs + 4) : 0;
     int a;
     memset(d->attr, 0, sizeof d->attr);
     if (!vs)
         return;
-    if (!up_data && (MEM32(D3D_DIRTY_FLAGS) & DIRTY_INPUT) && MEM32(dev + DEV_INPUT)) {
-        uint32_t in = MEM32(dev + DEV_INPUT) & ~1u;
+    if (!up_data && g_d3d.input_on) {                  /* SetVertexShaderInputDirect */
         for (a = 0; a < 16; a++) {
-            uint32_t s = MEM32(in + 0x14 + a * 16), off = MEM32(in + 0x18 + a * 16), fmt = MEM32(in + 0x1C + a * 16);
-            uint32_t st = dev + DEV_INPUT_STREAMS + s * 12, vb;
-            if ((fmt & 0xFF) == 2 || !(fmt & 0xF0) || s >= 16)
+            uint32_t st = g_d3d.input_slot[a].stream, fmt = g_d3d.input_slot[a].format, vb;
+            if ((fmt & 0xFF) == 2 || !(fmt & 0xF0) || st >= g_d3d.input_streams)
                 continue;
-            vb = MEM32(st);
+            vb = g_d3d.input_stream[st].vb;
             if (!vb)
                 continue;
-            d->attr[a].va = nv2a_native_resolve(MEM32(vb + 4)) + MEM32(st + 8) + off;
-            d->attr[a].stride = MEM32(st + 4);
+            d->attr[a].va = nv2a_native_resolve(MEM32(vb + 4)) + g_d3d.input_stream[st].offset + g_d3d.input_slot[a].offset;
+            d->attr[a].stride = g_d3d.input_stream[st].stride;
             d->attr[a].fmt = fmt & 0xFF;
         }
         return;
     }
     for (a = 0; a < 16; a++) {
-        uint32_t slot = MEM8(D3D_ATTR_REMAP + (flags & 0x10) + a), e = vs + slot * 16;
+        uint32_t e = vs + (uint32_t)a * 16;
         uint32_t s = MEM32(e + 0x14), off = MEM32(e + 0x18), fmt = MEM32(e + 0x1C);
         if ((fmt & 0xFF) == 2 || !(fmt & 0xF0))
             continue;
@@ -489,46 +459,35 @@ static void native_attrs(NativeDraw *d, uint32_t dev, uint32_t up_data, uint32_t
             d->attr[a].va = up_data + off;
             d->attr[a].stride = up_stride;
         } else {
-            uint32_t vb = s < 16 ? MEM32(D3D_STREAMS + s * 12 + 8) : 0;
+            uint32_t vb = s < 16 ? g_d3d.stream[s].vb : 0;
             if (!vb)
                 continue;
             d->attr[a].va = nv2a_native_resolve(MEM32(vb + 4)) + off;
-            d->attr[a].stride = MEM32(D3D_STREAMS + s * 12);
+            d->attr[a].stride = g_d3d.stream[s].stride;
         }
         d->attr[a].fmt = fmt & 0xFF;
     }
 }
 
-/* The viewport transform the library folds into c58 (scale) and c59
- * (offset) -- written only into the pushbuffer, so asked of the library's
- * own D3DDevice_GetViewportOffsetAndScale(D3DVECTOR4 *pOffset, *pScale). */
-void D3DDevice_GetViewportOffsetAndScale_00135DA0(void);
-uint32_t xbox_HeapAlloc(uint32_t size, uint32_t alignment);
+/* The viewport transform a vertex program ends with: c58 (scale) and c59
+ * (offset), from the viewport and render target (buffy_d3d.c). */
 static int s_vp_dirty = 1;                 /* viewport, target or constant mode changed */
 static void native_viewport_consts(void)
 {
-    static uint32_t buf;
+    float scale[4], offset[4];
     if (!s_vp_dirty)
         return;
     s_vp_dirty = 0;
-    uint32_t esp0 = g_esp, eax = g_eax, ecx = g_ecx, edx = g_edx;
-    if (!buf && !(buf = xbox_HeapAlloc(32, 16)))
-        return;
-    g_esp -= 4; MEM32(g_esp) = buf + 16;               /* pScale */
-    g_esp -= 4; MEM32(g_esp) = buf;                    /* pOffset */
-    g_esp -= 4; MEM32(g_esp) = 0;                      /* return address */
-    D3DDevice_GetViewportOffsetAndScale_00135DA0();
-    g_esp = esp0;
-    g_eax = eax; g_ecx = ecx; g_edx = edx;
-    nv2a_native_const(58, (const float *)XBOX_PTR(buf + 16), 1);
-    nv2a_native_const(59, (const float *)XBOX_PTR(buf), 1);
+    buffy_d3d_viewport_consts(scale, offset);
+    nv2a_native_const(58, scale, 1);
+    nv2a_native_const(59, offset, 1);
 }
 
 static void native_draw(uint32_t prim, uint32_t count, uint32_t index_va, uint32_t up_data, uint32_t up_stride)
 {
     NativeDraw d;
     NativeTarget tg;
-    uint32_t dev = MEM32(D3D_PDEVICE), vs;
+    uint32_t dev = g_d3d.render_target, vs;     /* (a device is up) */
     int st;
     if (s_mode != 1 || !dev || !target_now(&tg))
         return;
@@ -536,7 +495,7 @@ static void native_draw(uint32_t prim, uint32_t count, uint32_t index_va, uint32
     d.prim = prim;
     d.count = count;
     d.index_va = index_va;
-    vs = MEM32(dev + DEV_VSHADER);
+    vs = g_d3d.vertex_shader;
     d.passthrough = vs && (MEM32(vs + 4) & 2);
     if (nenv("BUFFY_NATIVE_VSLOG")) {
         /* debug: each distinct vertex shader object once, with its flags */
@@ -547,23 +506,22 @@ static void native_draw(uint32_t prim, uint32_t count, uint32_t index_va, uint32
         if (i == n && n < 64) {
             seen[n++] = vs;
             fprintf(stderr, "[VSLOG] vs %08X handle-word %08X flags %08X +8 %08X +C %08X start %u | prim %u n %u up %u stride %u ix %08X\n",
-                    vs, MEM32(dev + DEV_VSHADER), vs ? MEM32(vs + 4) : 0, vs ? MEM32(vs + 8) : 0, vs ? MEM32(vs + 0xC) : 0,
-                    MEM32(dev + DEV_VP_START), prim, count, up_data != 0, up_stride, index_va);
+                    vs, g_d3d.vertex_shader, vs ? MEM32(vs + 4) : 0, vs ? MEM32(vs + 8) : 0, vs ? MEM32(vs + 0xC) : 0,
+                    g_d3d.vp_start, prim, count, up_data != 0, up_stride, index_va);
             if (vs) {
                 uint32_t k, nd = MEM32(vs + 0xC);
                 void nv2a_native_dump_program(uint32_t);
-                fprintf(stderr, "[VSLOG]   handle %08X block:", MEM32(dev + 0x380));
+                fprintf(stderr, "[VSLOG]   handle %08X block:", g_d3d.vs_handle);
                 for (k = 0; k < nd && k < 24; k++)
                     fprintf(stderr, " %08X", MEM32(vs + 0x114 + k * 4));
                 fputc('\n', stderr);
-                nv2a_native_dump_program(MEM32(dev + DEV_VP_START));
+                nv2a_native_dump_program(g_d3d.vp_start);
             }
         }
     }
-    d.vp_start = MEM32(dev + DEV_VP_START);
-    /* the depth range W-buffering maps W through (CommonSetViewport, below) */
-    d.clip_min = s_wclip[0];
-    d.clip_max = s_wclip[1];
+    d.vp_start = g_d3d.vp_start;
+    /* the depth range W-buffering maps W through (buffy_d3d.c) */
+    buffy_d3d_w_clip(&d.clip_min, &d.clip_max);
     native_attrs(&d, dev, up_data, up_stride);
     if (up_data && up_stride == 16 && count == 4 && nenv("BUFFY_NATIVE_RECTLOG")) {
         /* debug: full-screen solid rects (EXWnd::_SolidRect2D) drawn with some alpha, and who asked */
@@ -587,7 +545,7 @@ static void native_draw(uint32_t prim, uint32_t count, uint32_t index_va, uint32
         }
     }
     for (st = 0; st < 4; st++) {
-        d.tex[st].res = MEM32(dev + DEV_TEXTURES + st * 4);
+        d.tex[st].res = g_d3d.texture[st];
         if (s_switch[st].data && s_switch[st].under == d.tex[st].res) {
             d.tex[st].data = s_switch[st].data;
             d.tex[st].format = s_switch[st].format;
@@ -595,7 +553,7 @@ static void native_draw(uint32_t prim, uint32_t count, uint32_t index_va, uint32
         if (d.tex[st].res || d.tex[st].data)             /* rendered here, not decoded from memory */
             d.tex[st].srv = rt_texture(d.tex[st].data ? d.tex[st].data : MEM32(d.tex[st].res + 4));
     }
-    d.pixel_shader = MEM32(dev + DEV_PSHADER) != 0;
+    d.pixel_shader = g_d3d.pixel_shader != 0;
     d.rs = (const uint32_t *)XBOX_PTR(D3D_RENDER_STATE);
     d.tss = (const uint32_t *)XBOX_PTR(D3D_TEXTURE_STATE);
     native_viewport_consts();
@@ -605,7 +563,7 @@ static void native_draw(uint32_t prim, uint32_t count, uint32_t index_va, uint32
         if (shown++ < 6) {
             int a;
             fprintf(stderr, "[NATIVE] UP prim %u n %u stride %u vs %08X flags %08X start %u ps %u tex0 %08X:",
-                    prim, count, up_stride, vs, vs ? MEM32(vs + 4) : 0, d.vp_start, MEM32(dev + DEV_PSHADER), d.tex[0].res);
+                    prim, count, up_stride, vs, vs ? MEM32(vs + 4) : 0, d.vp_start, g_d3d.pixel_shader, d.tex[0].res);
             for (a = 0; a < 16; a++)
                 if (d.attr[a].fmt)
                     fprintf(stderr, " a%d@%u:%02X", a, d.attr[a].va - up_data, d.attr[a].fmt);
@@ -655,7 +613,7 @@ static void native_draw(uint32_t prim, uint32_t count, uint32_t index_va, uint32
                 uint32_t nv2a_gpu_frame_no(void);
                 int k;
                 fprintf(stderr, "[DR] g%u #%ld prim %u n %u vs %08X ps %08X", nv2a_gpu_frame_no(), g_frame_draw, prim, count,
-                        vs, MEM32(dev + DEV_PSHADER));
+                        vs, g_d3d.pixel_shader);
                 fprintf(stderr, " pxs %d vp %u", d.pixel_shader, d.vp_start);
                 for (k = 0; k < 4; k++)
                     if (d.tex[k].res)
@@ -690,112 +648,68 @@ static void native_draw(uint32_t prim, uint32_t count, uint32_t index_va, uint32
 /* ── vertex programs and constants (the library writes them to the GPU
  * only; the native renderer keeps its own copy) ───────────────────────── */
 
-void D3DDevice_LoadVertexShader_00137D70_orig(void);
-void D3DDevice_SetVertexShaderConstant1Fast_00137AC0_orig(void);
-void D3DDevice_SetVertexShaderConstantNotInlineFast_00137BC0_orig(void);
-void D3DDevice_SetVertexShaderConstant4_00137B10_orig(void);
-
-/* void LoadVertexShader(DWORD Handle, DWORD Address): the program at
- * (Handle - 1) + 0x114, [+0xC] DWORDs, into program memory at Address. */
-void D3DDevice_LoadVertexShader_00137D70(void)
-{
-    uint32_t vs = MEM32(g_esp + 4) - 1, addr = MEM32(g_esp + 8);
-    if (s_mode == 1 && vs)
-        nv2a_native_vp_load(addr, (const uint32_t *)XBOX_PTR(vs + 0x114), MEM32(vs + 0xC));
-    D3DDevice_LoadVertexShader_00137D70_orig();
-}
-
 /* fastcall: ecx = constant slot (register + 96), edx = the values */
 void D3DDevice_SetVertexShaderConstant1Fast_00137AC0(void)
 {
-    if (s_mode == 1)
-        nv2a_native_const(g_ecx, (const float *)XBOX_PTR(g_edx), 1);
-    D3DDevice_SetVertexShaderConstant1Fast_00137AC0_orig();
+    nv2a_native_const(g_ecx, (const float *)XBOX_PTR(g_edx), 1);
+    g_esp += 4;                                          /* ret */
 }
 
 /* fastcall: ecx = slot, edx = values, [esp+4] = DWORD count */
 void D3DDevice_SetVertexShaderConstantNotInlineFast_00137BC0(void)
 {
-    if (s_mode == 1)
-        nv2a_native_const(g_ecx, (const float *)XBOX_PTR(g_edx), MEM32(g_esp + 4) / 4);
-    D3DDevice_SetVertexShaderConstantNotInlineFast_00137BC0_orig();
+    nv2a_native_const(g_ecx, (const float *)XBOX_PTR(g_edx), MEM32(g_esp + 4) / 4);
+    g_esp += 8;                                          /* ret 4 */
 }
 
 /* fastcall: ecx = slot, edx = four vectors */
 void D3DDevice_SetVertexShaderConstant4_00137B10(void)
 {
-    if (s_mode == 1)
-        nv2a_native_const(g_ecx, (const float *)XBOX_PTR(g_edx), 4);
-    D3DDevice_SetVertexShaderConstant4_00137B10_orig();
+    nv2a_native_const(g_ecx, (const float *)XBOX_PTR(g_edx), 4);
+    g_esp += 4;                                          /* ret */
 }
 
 /* void SetShaderConstantMode(Mode): also writes the library's constant
  * pool (c60..62), to the pushbuffer only. */
 void nv2a_native_const_pool(void);
-void D3DDevice_SetShaderConstantMode_00137E70_orig(void);
 void D3DDevice_SetShaderConstantMode_00137E70(void)
 {
-    D3DDevice_SetShaderConstantMode_00137E70_orig();
     s_vp_dirty = 1;
-    if (s_mode == 1)
-        nv2a_native_const_pool();
+    nv2a_native_const_pool();
+    g_esp += 8;                                          /* ret 4 */
 }
 
 /* HRESULT SetViewport(CONST D3DVIEWPORT8 *): c58/c59 change with it. */
-void D3DDevice_SetViewport_00138AB0_orig(void);
 void D3DDevice_SetViewport_00138AB0(void)
 {
     s_vp_dirty = 1;
-    D3DDevice_SetViewport_00138AB0_orig();
+    buffy_d3d_set_viewport(MEM32(g_esp + 4));
+    g_eax = 0;
+    g_esp += 8;                                          /* ret 4 */
 }
 
 /* void SwitchTexture(ecx = the stage's 0x1B00/0x1B04 method header,
  * edx = texel address, [esp+4] = format): the engine's fast texture change. */
-void D3DDevice_SwitchTexture_00138500_orig(void);
 void D3DDevice_SwitchTexture_00138500(void)
 {
-    uint32_t m = g_ecx & 0x1FFC, dev = MEM32(D3D_PDEVICE);
-    if (m >= 0x1B00 && m < 0x1C00 && dev) {
+    uint32_t m = g_ecx & 0x1FFC;
+    if (m >= 0x1B00 && m < 0x1C00) {
         int st = (int)((m - 0x1B00) / 0x40);
         s_switch[st].data = g_edx;
         s_switch[st].format = MEM32(g_esp + 4);
-        s_switch[st].under = MEM32(dev + DEV_TEXTURES + st * 4);
+        s_switch[st].under = g_d3d.texture[st];
     }
-    D3DDevice_SwitchTexture_00138500_orig();
+    g_esp += 8;                                          /* ret 4 (the library only sent it to the GPU) */
 }
 
 /* ── the hooked draw calls (all stdcall) ─────────────────────────────── */
-
-void D3DDevice_DrawIndexedVertices_0013A940_orig(void);
-void D3DDevice_DrawVerticesUP_0013A7D0_orig(void);
-void D3DDevice_Begin_0013ABE0_orig(void);
-void D3DDevice_BeginPush_001354E0_orig(void);
-void D3DDevice_Clear_0013A350_orig(void);
-void D3DDevice_SetRenderTarget_001387A0_orig(void);
-
-/* The draws are the native renderer's alone: the library's own versions
- * only turned them into NV2A commands for a GPU that is not there (its lazy
- * state flush, the indices or vertices copied into the pushbuffer, a fence)
- * -- the renderer reads the state the setters keep, not those commands.
- * (testing) BUFFY_D3D_DRAWS=1 runs the library's as well. */
-static int d3d_draws(void)
-{
-    static int on = -1;
-    if (on < 0)
-        on = nenv("BUFFY_D3D_DRAWS") != NULL;
-    return on;
-}
 
 /* void DrawIndexedVertices(D3DPRIMITIVETYPE, UINT VertexCount, CONST PVOID pIndexData) */
 void D3DDevice_DrawIndexedVertices_0013A940(void)
 {
     capture(PATH_INDEXED, MEM32(g_esp + 4), MEM32(g_esp + 8), MEM32(g_esp + 12), 0);
     native_draw(MEM32(g_esp + 4), MEM32(g_esp + 8), MEM32(g_esp + 12), 0, 0);
-    if (!d3d_draws()) {
-        g_esp += 16;                                     /* stdcall, ret 12 */
-        return;
-    }
-    D3DDevice_DrawIndexedVertices_0013A940_orig();
+    g_esp += 16;                                         /* ret 12 */
 }
 
 /* void DrawVerticesUP(D3DPRIMITIVETYPE, UINT VertexCount, CONST void *pData, UINT Stride) */
@@ -803,41 +717,37 @@ void D3DDevice_DrawVerticesUP_0013A7D0(void)
 {
     capture(PATH_UP, MEM32(g_esp + 4), MEM32(g_esp + 8), MEM32(g_esp + 12), MEM32(g_esp + 16));
     native_draw(MEM32(g_esp + 4), MEM32(g_esp + 8), 0, MEM32(g_esp + 12), MEM32(g_esp + 16));
-    if (!d3d_draws()) {
-        g_esp += 20;                                     /* stdcall, ret 16 */
-        return;
-    }
-    D3DDevice_DrawVerticesUP_0013A7D0_orig();
+    g_esp += 20;                                         /* ret 16 */
 }
 
-/* void Begin(D3DPRIMITIVETYPE) -- immediate mode, vertices by SetVertexData*, End */
-void D3DDevice_Begin_0013ABE0(void)
-{
-    capture(PATH_BEGIN, MEM32(g_esp + 4), 0, 0, 0);
-    D3DDevice_Begin_0013ABE0_orig();
-}
-
-/* HRESULT BeginPush(DWORD Count, DWORD **ppPush) -- raw commands (particles) */
+/* DWORD *BeginPush(DWORD Count): room for Count DWORDs of the Xbox GPU's
+ * commands, which the particle system writes itself (EndPush, below). There
+ * is no pushbuffer: it gets a block of the port's to write them in. */
+#define PUSH_DWORDS 16384u
 static uint32_t s_push_start;
 void D3DDevice_BeginPush_001354E0(void)
 {
-    uint32_t pp = MEM32(g_esp + 8);
-    capture(PATH_PUSH, 0, MEM32(g_esp + 4), 0, 0);
-    D3DDevice_BeginPush_001354E0_orig();
-    s_push_start = pp ? MEM32(pp) : 0;
+    static uint32_t block;
+    uint32_t count = MEM32(g_esp + 4);
+    capture(PATH_PUSH, 0, count, 0, 0);
+    if (!block)
+        block = xbox_HeapAlloc(PUSH_DWORDS * 4, 16);
+    s_push_start = count < PUSH_DWORDS ? block : 0;
+    g_eax = s_push_start;
+    g_esp += 8;                                          /* ret 4 */
 }
 
 /* The bytes of one vertex the current vertex shader describes (its slots'
  * offsets and formats), for vertices packed inline. */
 static uint32_t vs_vertex_bytes(void)
 {
-    uint32_t dev = MEM32(D3D_PDEVICE), vs = dev ? MEM32(dev + DEV_VSHADER) : 0, flags, bytes = 0;
+    uint32_t vs = g_d3d.vertex_shader, flags, bytes = 0;
     int a;
     if (!vs)
         return 0;
     flags = MEM32(vs + 4);
     for (a = 0; a < 16; a++) {
-        uint32_t e = vs + MEM8(D3D_ATTR_REMAP + (flags & 0x10) + a) * 16;
+        uint32_t e = vs + (uint32_t)a * 16;
         uint32_t off = MEM32(e + 0x18), fmt = MEM32(e + 0x1C) & 0xFF, type = fmt & 0xF, size = fmt >> 4, sz;
         if (fmt == 2 || !size)
             continue;
@@ -852,7 +762,6 @@ static uint32_t vs_vertex_bytes(void)
  * system's own commands -- constants (0x1EA4 slot, 0x0B80.. values), then per
  * batch SET_BEGIN_END (0x17FC prim ... 0) around INLINE_ARRAY vertex data
  * (0x1818). Walked here: the constants kept, each batch drawn natively. */
-void D3DDevice_EndPush_00135500_orig(void);
 static void native_push_block(uint32_t p, uint32_t end)
 {
     static uint32_t scratch;
@@ -904,7 +813,7 @@ void D3DDevice_EndPush_00135500(void)
     if (s_mode == 1 && s_push_start && end > s_push_start && end - s_push_start < 4u << 20 && !nenv("BUFFY_NATIVE_NOPUSH"))
         native_push_block(s_push_start, end);
     s_push_start = 0;
-    D3DDevice_EndPush_00135500_orig();
+    g_esp += 8;                                          /* ret 4 */
 }
 
 /* HRESULT Clear(Count, pRects, Flags, Color, Z, Stencil). Flags: 0xF0 the
@@ -936,7 +845,8 @@ void D3DDevice_Clear_0013A350(void)
                                 z, (uint8_t)MEM32(g_esp + 24));
         }
     }
-    D3DDevice_Clear_0013A350_orig();
+    g_eax = 0;
+    g_esp += 28;                                         /* ret 24 */
 }
 
 /* At D3DDevice_Swap (buffy_frame.c): show the native frame. */
@@ -1230,6 +1140,7 @@ void D3DDevice_SetRenderTarget_001387A0(void)
     }
     if (MEM32(g_esp + 4))
         s_cur_rt = MEM32(g_esp + 4);
+    buffy_d3d_set_render_target(MEM32(g_esp + 4), MEM32(g_esp + 8));
     s_vp_dirty = 1;
     if (nenv("BUFFY_NATIVE_RTLOG")) {
         static int shown;
@@ -1238,7 +1149,15 @@ void D3DDevice_SetRenderTarget_001387A0(void)
             fprintf(stderr, "[NATIVE] SetRenderTarget %08X (common %08X data %08X fmt %08X size %08X parent %08X) z %08X backbuffer %08X\n",
                     sf, MEM32(sf), MEM32(sf + 4), MEM32(sf + 0xC), MEM32(sf + 0x10), MEM32(sf + 0x14), z, s_backbuffer);
     }
-    D3DDevice_SetRenderTarget_001387A0_orig();
+    g_eax = 0;
+    g_esp += 12;                                         /* ret 8 */
+}
+
+/* The device's own target at its creation (buffy_d3d.c). */
+void buffy_native_render_target(uint32_t rt)
+{
+    s_cur_rt = rt;
+    s_vp_dirty = 1;
 }
 
 
