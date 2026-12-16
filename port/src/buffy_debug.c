@@ -1,7 +1,8 @@
 /**
- * Bug reports: click the left stick (any controller) or press F12, and the
+ * Bug reports: click the left stick (any controller) or press F4, and the
  * game saves what is happening right now to bug_reports\<date>_<time>\ beside
- * the exe:
+ * the exe (a "capture"; the launcher's Report a problem asks the player what
+ * happened and puts the last day's captures in its zip, launcher/report.c):
  *
  *   screen.png      the frame on screen (screen_p2.png: player 2's window)
  *   report.txt      the game's state -- level, players, co-op, settings,
@@ -14,8 +15,10 @@
  * thread saves it at the next flip). A beep says it was saved, and the title
  * bar says so for a few seconds. The click still reaches the game.
  *
- * buffy_settings.ini [Debug] ReportButton: 1 left stick + F12 (default),
- * 2 F12 only, 0 off.
+ * buffy_settings.ini [Debug] ReportButton: 1 left stick + F4 (default),
+ * 2 F4 only, 0 off. (F12, the key up to 1.0.3 and the SmackDown vs. Raw 2011
+ * port's, still works. Alt+F4 still closes the game: F4 with Alt down is not
+ * ours.)
  */
 #include <windows.h>
 #include <xinput.h>
@@ -55,6 +58,9 @@ static void write_report(const wchar_t *dir, const char *trigger)
         return;
     GetLocalTime(&t);
     fprintf(f, "Buffy the Vampire Slayer: Chaos Bleeds -- bug report\n");
+#ifdef BUFFY_VERSION
+    fprintf(f, "Port version " BUFFY_VERSION "\n");
+#endif
     fprintf(f, "Saved %04u-%02u-%02u %02u:%02u:%02u (%s)\n\n", t.wYear, t.wMonth, t.wDay,
             t.wHour, t.wMinute, t.wSecond, trigger);
 
@@ -132,11 +138,11 @@ static void make_report(const char *trigger)
     nv2a_gpu_request_snapshot(dir);        /* first: the frame on screen as the button went down */
     write_report(dir, trigger);
     fwprintf(stderr, L"[DEBUG] bug report saved: %s\n", dir);
-    nv2a_gpu_title_note("Bug report saved", 4000);
+    nv2a_gpu_title_note("Bug report saved - say what happened in the launcher: Report a problem", 6000);
     MessageBeep(MB_ICONASTERISK);
 }
 
-/* Is one of our windows in front (so F12 is meant for us)? */
+/* Is one of our windows in front (so F4 is meant for us)? */
 static int ours_in_front(void)
 {
     DWORD pid = 0;
@@ -150,12 +156,12 @@ static int ours_in_front(void)
 static DWORD WINAPI debug_thread(LPVOID arg)
 {
     WORD prev[4] = { 0 };
-    int f12_prev = 0;
+    int f4_prev = 0;
     DWORD last = 0, scan = 0;
     int live[4] = { 1, 1, 1, 1 };
     (void)arg;
     for (;;) {
-        int p, fire = 0, f12;
+        int p, fire = 0, f4;
         const char *why = NULL;
         Sleep(30);
         if (GetTickCount() - scan > 2000) {            /* empty slots are slow to ask: recheck now and then */
@@ -181,12 +187,13 @@ static DWORD WINAPI debug_thread(LPVOID arg)
                 prev[p] = st.Gamepad.wButtons;
             }
         }
-        f12 = (GetAsyncKeyState(VK_F12) & 0x8000) != 0;
-        if (f12 && !f12_prev && ours_in_front()) {
+        f4 = ((GetAsyncKeyState(VK_F4) & 0x8000) != 0 && !(GetAsyncKeyState(VK_MENU) & 0x8000))
+             || (GetAsyncKeyState(VK_F12) & 0x8000) != 0;
+        if (f4 && !f4_prev && ours_in_front()) {
             fire = 1;
-            why = "F12";
+            why = "F4 / F12";
         }
-        f12_prev = f12;
+        f4_prev = f4;
         if (fire && GetTickCount() - last > 1500) {
             last = GetTickCount();
             make_report(why);

@@ -2,7 +2,9 @@
  * game sees them when they are switched off:
  *
  *   buffy_export.c    the launcher's model export (WIC): off
- *   buffy_debug.c     the bug report: off (logcat has the log)
+ *   buffy_debug.c     the F4 / left stick capture: off (the log goes to
+ *                     buffy_log.txt, android_main.c, and the launcher's
+ *                     Report a problem takes it: ProblemReport.java)
  *   buffy_profile.c   the sampling profiler (dbghelp): off
  *   buffy_xbecheck.c  the other release's exe hand-off: one release per APK
  *   buffy_platform.c  Wine / Steam Deck detection: neither */

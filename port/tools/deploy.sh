@@ -4,14 +4,15 @@
 #   GAME/default.xbe, GAME/Buffy/...   (disc data; hard-linked, same drive)
 #   GAME/Read Me.txt
 # Run after every rebuild. Saves (GAME/SaveData) are never touched.
+# From a git worktree (which has no game_files or GAME): BUFFY_ROOT=<the main
+# checkout> deploys this worktree's build and Read Me into the main GAME.
 set -euo pipefail
-ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-# In a git worktree the game data (game_files/, GAME/) is in the main checkout.
-DATA="$ROOT"
-[ -d "$DATA/game_files" ] || DATA="$(cd "$(git -C "$ROOT" rev-parse --git-common-dir)/.." && pwd)"
-SRC="$DATA/game_files"
-DST="$DATA/GAME"
-BIN="$ROOT/port/build/Release"
+HERE="$(cd "$(dirname "$0")/../.." && pwd)"
+ROOT="${BUFFY_ROOT:-$HERE}"
+[ -d "$ROOT/game_files" ] || ROOT="$(cd "$(git -C "$HERE" rev-parse --git-common-dir)/.." && pwd)"
+SRC="$ROOT/game_files"
+DST="$ROOT/GAME"
+BIN="$HERE/port/build/Release"
 
 mkdir -p "$DST"
 cp -f "$BIN/buffy_chaos_bleeds.exe" "$DST/"
@@ -19,7 +20,7 @@ cp -f "$BIN/buffy_chaos_bleeds.pdb" "$DST/" 2>/dev/null || true
 # the North American release's executable (when built: tools/regen_usa.sh)
 cp -f "$BIN/buffy_chaos_bleeds_usa.exe" "$BIN/buffy_chaos_bleeds_usa.pdb" "$DST/" 2>/dev/null || true
 cp -f "$BIN/Buffy Launcher.exe" "$DST/"
-cp -f "$ROOT/port/tools/ReadMe.txt" "$DST/Read Me.txt"
+cp -f "$HERE/port/tools/ReadMe.txt" "$DST/Read Me.txt"
 
 # Disc data: link once (only missing files), so reruns are instant.
 cd "$SRC"

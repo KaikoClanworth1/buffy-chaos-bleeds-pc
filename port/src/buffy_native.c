@@ -7,7 +7,7 @@
  * vertex streams, vertex shader -- to draw with the PC's GPU directly. No
  * Xbox GPU is emulated: the library runs in its own no-GPU mode, and the
  * NV2A pushbuffer it still writes is retired unread (main.c,
- * buffy_gpuwait.c).
+ * buffy_d3d.c).
  *
  * This phase captures that state and reports it (BUFFY_NATIVE_LOG): a
  * per-frame summary, and every draw of one frame in full, to check the

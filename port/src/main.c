@@ -371,6 +371,14 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
                  * after a freeze or crash must not wipe the one that says why */
                 strcpy_s(prev, MAX_PATH, path);
                 strcpy_s(prev + (slash + 1 - path), MAX_PATH - (slash + 1 - path), "buffy_log_previous.txt");
+                {
+                    /* (and the run before that, as buffy_log_previous2.txt: a
+                     * report takes all three -- launcher/report.c) */
+                    char prev2[MAX_PATH];
+                    strcpy_s(prev2, MAX_PATH, path);
+                    strcpy_s(prev2 + (slash + 1 - path), MAX_PATH - (slash + 1 - path), "buffy_log_previous2.txt");
+                    MoveFileExA(prev, prev2, MOVEFILE_REPLACE_EXISTING);
+                }
                 MoveFileExA(path, prev, MOVEFILE_REPLACE_EXISTING);
                 freopen(path, "w", stderr);
                 strcpy_s(slash + 1, MAX_PATH - (slash + 1 - path), "buffy_out.txt");
@@ -436,7 +444,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
     buffy_settings_load();          /* resolution, vsync, fullscreen */
     {
         void buffy_debug_start(void);
-        buffy_debug_start();        /* left stick / F12: bug report (buffy_debug.c) */
+        buffy_debug_start();        /* left stick / F4: bug report (buffy_debug.c) */
     }
     {
         int buffy_native_mode(void);

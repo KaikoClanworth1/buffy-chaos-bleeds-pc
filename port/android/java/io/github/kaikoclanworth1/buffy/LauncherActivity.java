@@ -482,6 +482,19 @@ public class LauncherActivity extends Activity {
         pin.setOnClickListener(v -> status(GameIcon.pinShortcut(this)));
         home.addView(pin, fullWidth(0));
         home.addView(new View(this), new LinearLayout.LayoutParams(1, dp(10)));
+
+        // Report a problem: what happened, and one zip with the logs (ProblemReport).
+        LinearLayout problem = card(c, "Something wrong?");
+        para(problem, "Tell us what happened, or what you would like the port to do. A report takes the game's logs and "
+            + "your settings, never your saves.");
+        Button report = button("Report a problem…", kBand);
+        report.setOnClickListener(v -> ProblemReport.open(this));
+        problem.addView(report, fullWidth(0));
+        Button idea = button("Suggest an idea…", kBand), mine = button("My reports…", kBand);
+        idea.setOnClickListener(v -> ProblemReport.openIdea(this));
+        mine.setOnClickListener(v -> ProblemReport.openMine(this));
+        problem.addView(pair(idea, mine), fullWidth(6));
+        problem.addView(new View(this), new LinearLayout.LayoutParams(1, dp(10)));
         updatePlayStatus();
         return c;
     }

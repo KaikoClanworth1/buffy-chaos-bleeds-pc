@@ -18,6 +18,9 @@
  * Command line (tests):  --capture <play|settings|controls|mods|textures|saves|advanced|install> <file.bmp>
  *                        --install <image> <folder>   (no window; exit code)
  *                        --icon <folder>              (the game exe's icon; exit code)
+ *                        --report, --report-send, --report-status, --report-answer  (reports, no window:
+ *                                                     launcher_report.inc)
+ *                        --capture <report|idea|myreports> <file.bmp>  (the reports' windows)
  */
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -28,7 +31,9 @@
 #ifndef _UNICODE
 #define _UNICODE
 #endif
+#define COBJMACROS
 #include <windows.h>
+#include <wincodec.h>
 #include <commctrl.h>
 #include <commdlg.h>
 #include <shlobj.h>
@@ -42,6 +47,7 @@
 #include <wchar.h>
 
 #include "unzip.h"
+#include "report.h"
 #include "../src/buffy_savefmt.h"
 
 #pragma comment(lib, "comctl32.lib")
@@ -52,6 +58,7 @@
 #pragma comment(lib, "uxtheme.lib")
 #pragma comment(lib, "winhttp.lib")
 #pragma comment(lib, "bcrypt.lib")
+#pragma comment(lib, "windowscodecs.lib")
 #pragma comment(linker, "\"/manifestdependency:type='win32' name='Microsoft.Windows.Common-Controls' " \
                         "version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
 
@@ -73,7 +80,7 @@ enum { TAB_PLAY, TAB_SETTINGS, TAB_CONTROLS, TAB_MODS, TAB_TEXTURES, TAB_SAVES, 
 enum {
     ID_TAB = 100,
     /* play */
-    ID_GAMEDIR, ID_GAMEDIR_CHANGE, ID_PLAY, ID_CLOSE_ON_PLAY, ID_PLAY_STATUS, ID_VERSION, ID_REPORTS_OPEN,
+    ID_GAMEDIR, ID_GAMEDIR_CHANGE, ID_PLAY, ID_CLOSE_ON_PLAY, ID_PLAY_STATUS, ID_VERSION, ID_REPORTS_OPEN, ID_REPORT, ID_IDEA, ID_MYREPORTS,
     ID_UPD_STATUS, ID_UPD_CHECK, ID_UPD_APPLY, ID_UPD_NOTES, ID_UPD_AUTO,
     /* settings */
     ID_WINDOWED, ID_BORDERLESS, ID_FULLSCREEN, ID_RESOLUTION, ID_VSYNC, ID_SKIP_INTRO, ID_WS_SAFE, ID_INVERT_X, ID_REPORT_BTN, ID_RENDERER, ID_FPS_LIMIT, ID_LANGUAGE, ID_LANG_NOTE, ID_SHOW_FPS, ID_OVERLAY, ID_INTERP, ID_PRELOAD, ID_DEFAULTS, ID_SAVE,
@@ -1547,6 +1554,8 @@ static void play(void)
 }
 
 #include "launcher_update.inc"
+#include "launcher_ports.inc"
+#include "launcher_report.inc"
 
 /* ── folder / file pickers ─────────────────────────────────────────────── */
 
@@ -2376,7 +2385,12 @@ static void build_ui(void)
     add(TAB_PLAY, L"Static", L"While playing: F11 or Alt+Enter switches between windowed and fullscreen. The game's "
                              L"Options page has PC Settings (display, FPS limit, language), and the main menu has Exit.",
         SS_LEFT, X0, 356, 560, 40, 0);
-    add(TAB_PLAY, L"Button", L"Open bug reports", BS_PUSHBUTTON | WS_TABSTOP, X0 + 420, 434, 140, 30, ID_REPORTS_OPEN);
+    add(TAB_PLAY, L"Static", L"Something wrong? F4 or the left stick saves a screenshot in the game. Then tell us:",
+        SS_LEFT, X0, 404, 560, 20, 0);
+    add(TAB_PLAY, L"Button", L"Report a problem\x2026", BS_PUSHBUTTON | WS_TABSTOP, X0, 430, 146, 30, ID_REPORT);
+    add(TAB_PLAY, L"Button", L"Suggest an idea\x2026", BS_PUSHBUTTON | WS_TABSTOP, X0 + 154, 430, 132, 30, ID_IDEA);
+    add(TAB_PLAY, L"Button", L"My reports\x2026", BS_PUSHBUTTON | WS_TABSTOP, X0 + 294, 430, 100, 30, ID_MYREPORTS);
+    add(TAB_PLAY, L"Button", L"Open the captures", BS_PUSHBUTTON | WS_TABSTOP, X0 + 402, 430, 158, 30, ID_REPORTS_OPEN);
     (void)v;
     add(TAB_PLAY, L"Button", L"Updates", BS_GROUPBOX, X0, 474, 560, 92, 0);
     add(TAB_PLAY, L"Static", L"", SS_LEFT | SS_ENDELLIPSIS, X0 + 14, 498, 532, 20, ID_UPD_STATUS);
@@ -2434,7 +2448,7 @@ static void build_ui(void)
     add(TAB_SETTINGS, L"Button", L"Invert camera left / right (right stick)", BS_AUTOCHECKBOX | WS_TABSTOP,
         X0 + 16, 458, 300, 24, ID_INVERT_X);
     add(TAB_SETTINGS, L"Static", L"", SS_LEFT, X0 + 330, 462, 225, 20, ID_LANG_NOTE);
-    add(TAB_SETTINGS, L"Button", L"Bug report button: click the left stick (or press F12) to save what is on screen",
+    add(TAB_SETTINGS, L"Button", L"Bug report button: click the left stick (or press F4) to save what is on screen",
         BS_AUTOCHECKBOX | WS_TABSTOP, X0 + 16, 486, 530, 24, ID_REPORT_BTN);
     add(TAB_SETTINGS, L"Static", L"Volume, subtitles and vibration are set from Options in the game. PC Settings "
                                  L"there has these display options too.", SS_LEFT, X0, 524, 560, 34, 0);
@@ -2713,8 +2727,17 @@ static LRESULT CALLBACK wndproc(HWND w, UINT m, WPARAM wp, LPARAM lp)
             tex_save();
             break;
         case ID_TEX_OPEN_LOAD: tex_open(L"load"); break;
+        case ID_REPORT:
+            report_window(1, 0);
+            break;
+        case ID_IDEA:
+            report_window(1, 1);
+            break;
+        case ID_MYREPORTS:
+            my_reports_window(1);
+            break;
         case ID_REPORTS_OPEN: {
-            /* bug reports the game saved (left stick / F12) */
+            /* what the game saved (left stick / F4) */
             WCHAR d[MAX_PATH];
             if (!is_game_folder(s_game_dir))
                 break;
@@ -2896,7 +2919,7 @@ static LRESULT CALLBACK wndproc(HWND w, UINT m, WPARAM wp, LPARAM lp)
     case WM_APP_GAMEEND:
         if (wp != 0 && wp != 1) {
             WCHAR t[300];
-            swprintf_s(t, 300, L"The game stopped with code 0x%08lX. Details are in buffy_log.txt in the game folder.",
+            swprintf_s(t, 300, L"The game stopped with code 0x%08lX. Report a problem (below) puts its log in a report for us.",
                        (unsigned long)wp);
             set_text(ID_PLAY_STATUS, t);
         } else {
@@ -2961,7 +2984,7 @@ static LRESULT CALLBACK wndproc(HWND w, UINT m, WPARAM wp, LPARAM lp)
 }
 
 /* --capture: the window as a 24-bit BMP (for checking the layout). */
-static void capture(const WCHAR *file)
+static void capture(HWND wnd, const WCHAR *file)
 {
     RECT r;
     HDC wdc, mdc;
@@ -2971,14 +2994,14 @@ static void capture(const WCHAR *file)
     uint8_t *bits;
     int w, h, stride;
     FILE *f;
-    GetWindowRect(s_wnd, &r);
+    GetWindowRect(wnd, &r);
     w = r.right - r.left;
     h = r.bottom - r.top;
-    wdc = GetDC(s_wnd);
+    wdc = GetDC(wnd);
     mdc = CreateCompatibleDC(wdc);
     bmp = CreateCompatibleBitmap(wdc, w, h);
     SelectObject(mdc, bmp);
-    PrintWindow(s_wnd, mdc, 2 /* PW_RENDERFULLCONTENT */);
+    PrintWindow(wnd, mdc, 2 /* PW_RENDERFULLCONTENT */);
     stride = (w * 3 + 3) & ~3;
     bits = (uint8_t *)malloc((size_t)stride * h);
     memset(&bi, 0, sizeof bi);
@@ -2997,7 +3020,7 @@ static void capture(const WCHAR *file)
     free(bits);
     DeleteObject(bmp);
     DeleteDC(mdc);
-    ReleaseDC(s_wnd, wdc);
+    ReleaseDC(wnd, wdc);
 }
 
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
@@ -3048,6 +3071,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
         join(exe, argv[2], GAME_EXE);
         return exe_has_icon(exe) ? 0 : 1;
     }
+    /* --report...: reports without a window (tests: launcher_report.inc). */
+    if (argc >= 3 && !wcsncmp(argv[1], L"--report", 8))
+        return report_run(argv[1], argv[2], argc > 3 ? argv[3] : L"", argc > 4 ? argv[4] : L"");
     /* --install <image> <folder>: install without a window (tests). */
     if (argc >= 4 && !wcscmp(argv[1], L"--install")) {
         wcscpy_s(s_job.image, MAX_PATH, argv[2]);
@@ -3166,7 +3192,28 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
                     }
             }
         }
-        capture(capture_file);
+        if (!_wcsicmp(argv[2], L"report") || !_wcsicmp(argv[2], L"idea") || !_wcsicmp(argv[2], L"myreports")) {
+            /* (tests) the reports' windows, not waited for */
+            HWND rw;
+            if (!_wcsicmp(argv[2], L"myreports")) {
+                if (!ports_is_test())
+                    return 2;           /* (it asks the server) */
+                my_reports_window(0);
+            } else {
+                report_window(0, !_wcsicmp(argv[2], L"idea"));
+            }
+            t0 = GetTickCount();
+            while (GetTickCount() - t0 < 1500)
+                while (PeekMessageW(&pm, NULL, 0, 0, PM_REMOVE)) {
+                    TranslateMessage(&pm);
+                    DispatchMessageW(&pm);
+                }
+            rw = s_rep_wnd ? s_rep_wnd : s_my_wnd;
+            if (rw)
+                capture(rw, capture_file);
+            return rw ? 0 : 1;
+        }
+        capture(s_wnd, capture_file);
         return 0;
     }
     while (GetMessageW(&msg, NULL, 0, 0) > 0) {

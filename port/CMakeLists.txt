@@ -13,7 +13,7 @@ project(buffy_chaos_bleeds C CXX)
 # The release version: the launcher compares it with the newest release on
 # GitHub (its updater), and tools/package.sh names the zip after it. Raise it
 # for each release, matching the release tag (v0.3.0).
-set(BUFFY_VERSION "1.0.3")
+set(BUFFY_VERSION "1.1.0")
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -38,7 +38,7 @@ set(XBOXRECOMP_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../xboxrecomp" CACHE PATH
 
 # Builds the runtime libraries and provides the 'xboxrecomp' umbrella target.
 # No Xbox GPU is emulated: the game's D3D runs in its no-GPU mode and draws
-# through the native renderer (src/buffy_native.c, src/buffy_gpuwait.c).
+# through the native renderer (src/buffy_native.c, src/buffy_d3d.c).
 set(XBOXRECOMP_GPU_EMULATION OFF CACHE BOOL "" FORCE)
 add_subdirectory(${XBOXRECOMP_DIR} ${CMAKE_BINARY_DIR}/xboxrecomp)
 
@@ -87,6 +87,7 @@ target_include_directories(${PROJECT_NAME} PRIVATE
     ${XBOXRECOMP_DIR}/include
 )
 
+target_compile_definitions(${PROJECT_NAME} PRIVATE BUFFY_VERSION="${BUFFY_VERSION}")   # (bug reports say it)
 if(MSVC)
     # The generated translation units are large.
     target_compile_options(${PROJECT_NAME} PRIVATE /bigobj)
@@ -133,7 +134,7 @@ if(RECOMP_GEN_USA_SOURCES AND EXISTS "${BUFFY_USA_WORK}/addrmap.json")
         ${CMAKE_CURRENT_SOURCE_DIR}/src/recomp
         ${XBOXRECOMP_DIR}/include
     )
-    target_compile_definitions(buffy_chaos_bleeds_usa PRIVATE BUFFY_RELEASE_USA=1)
+    target_compile_definitions(buffy_chaos_bleeds_usa PRIVATE BUFFY_RELEASE_USA=1 BUFFY_VERSION="${BUFFY_VERSION}")
     if(MSVC)
         target_compile_options(buffy_chaos_bleeds_usa PRIVATE /bigobj)
     endif()
@@ -144,7 +145,7 @@ if(RECOMP_GEN_USA_SOURCES AND EXISTS "${BUFFY_USA_WORK}/addrmap.json")
 endif()
 
 # -- Launcher ("Buffy Launcher.exe"): install from the disc image, settings, mods
-add_executable(buffy_launcher WIN32 launcher/buffy_launcher.c launcher/unzip.c src/buffy_savefmt.c)
+add_executable(buffy_launcher WIN32 launcher/buffy_launcher.c launcher/unzip.c launcher/report.c src/buffy_savefmt.c)
 set_target_properties(buffy_launcher PROPERTIES OUTPUT_NAME "Buffy Launcher")
 target_compile_definitions(buffy_launcher PRIVATE UNICODE _UNICODE _CRT_SECURE_NO_WARNINGS BUFFY_VERSION="${BUFFY_VERSION}")
 if(MSVC)

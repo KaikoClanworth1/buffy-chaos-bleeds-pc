@@ -200,13 +200,32 @@ The keys below are the defaults. You can change any of them, give an action a se
 - Closing the window quits the game.
 - The window title shows the frame rate.
 
-**Bug reports:** click the **left stick** or press **F12** to save a bug report. The game creates a folder in `bug_reports\` holding:
+**Reporting a problem:** when something goes wrong, click the **left stick** or press **F4** (F12, the key up to 1.0.3, still works). The game saves a capture in `bug_reports\`:
 
 - a screenshot of the screen
 - a text report of what the game is doing: the level, the players, your settings, your mods, and exactly where the game's code is
 - the log
 
-It works even if the game has frozen. Attach the folder when you report a problem. You can open the folder from the launcher's **Play** tab, and switch the button off in **Settings**.
+It works even if the game has frozen. You can switch the button off in **Settings**.
+
+Then open the launcher's **Play** tab and press **Report a problem**. It asks what kind of problem it was, how often it happens, what happened and what you were doing just before. **Send report** sends it to the port's maker over the internet. **Save as a zip** sends nothing: it makes the zip in the game folder's `Reports\` folder, to attach to a new issue on GitHub (the launcher offers to open the page).
+
+- **Suggest an idea** sends an idea the same way, without any files.
+- **My reports** shows what you sent and the answer: being looked at, fixed in which version, or a question you can answer there.
+- Please write in English, without web addresses.
+- Nothing is sent until you press a Send button.
+
+A report holds:
+
+- your answers, the launcher's version and your Windows version
+- the game's logs of the last three runs (`buffy_log.txt` and the two before it), `buffy_out.txt` and `xbox_kernel.log`
+- `buffy_settings.ini`
+- the list of your ticked mods and each mod's `mod.ini` (not the mods' files)
+- how many saves you have and how big each is (never a save, and not its name)
+- the captures the game saved in the last day (three at most), with their screenshots unless you untick them
+- a contact, such as a Discord name, if you give one (only the port's maker sees it)
+
+IP addresses and your Windows user name are taken out of every text file in it.
 
 ---
 
@@ -474,7 +493,7 @@ The translated game code is **generated on your machine from your own disc**. It
 - **There are no cutscene movies.** FFmpeg wasn't available during install. Get FFmpeg, then install again with **Convert the game's movies** ticked.
 - **The game closed unexpectedly.** `buffy_log.txt` beside the exe records why. Please include it when you report a problem.
 - **The game shows a black window, or closes at start.** In the launcher's **Settings**, set **Renderer** to **Direct3D 11**, and update your graphics driver. Please report it with `buffy_log.txt`: its `[VK]` lines say what Vulkan found.
-- **Something is drawn wrong** (missing or odd-looking graphics). In the launcher's **Settings**, switch **Renderer** between **Vulkan** and **Direct3D 11** and see whether it looks right in either. Either way, save a bug report (click the left stick or press F12) and send it in.
+- **Something is drawn wrong** (missing or odd-looking graphics). In the launcher's **Settings**, switch **Renderer** between **Vulkan** and **Direct3D 11** and see whether it looks right in either. Either way, click the left stick or press F4 while it shows, then send a report from the launcher (**Play**, **Report a problem**).
 - **Player 2's window is missing.** On player 1's pause menu, go to **Co-op**, then **Screens**, and choose **Two Windows** again. The window opens on the primary screen, and you can drag it from there.
 
 ---
