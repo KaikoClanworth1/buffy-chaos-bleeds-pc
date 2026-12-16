@@ -417,12 +417,10 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
      * every buffer call), so nothing reaches the MCPX APU, the AC'97 codec or
      * the DSP mailbox -- and none of them is in the build. Nor is a USB
      * controller: pads are answered at the Xbox input API (buffy_input.c). */
-    /* GPU: none to emulate. The game draws through the native renderer
-     * (buffy_native.c), and the Xbox D3D library runs in its own no-GPU mode
-     * (D3D__NullHardware, set below): the pushbuffer it still writes is
-     * retired at once, and nothing waits on GPU registers, fences or a
-     * vertical blank (buffy_gpuwait.c). So no pushbuffer thread, no vblank
-     * interrupt and no register thread. */
+    /* GPU: none to emulate, and no Xbox Direct3D library either: the game's
+     * Direct3D calls are answered by the port (buffy_d3d.c) and drawn by the
+     * native renderer (buffy_native.c). So no pushbuffer, no pushbuffer
+     * thread, no vblank interrupt and no register thread. */
     _putenv("RECOMP_PB_EXEC=0");
     _putenv("RECOMP_VBLANK=0");
     _putenv("RECOMP_NV2A_ACK=0");
@@ -484,10 +482,6 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
     g_xbox_mem_offset = xbox_GetMemoryOffset();
     printf("Xbox memory mapped. Offset: 0x%llX\n", (unsigned long long)g_xbox_mem_offset);
     watch_init();
-    /* The Xbox D3D library's own no-GPU mode, D3D__NullHardware (0x145030,
-     * BSS): KickOff retires the pushbuffer at once instead of handing it to
-     * a GPU (buffy_gpuwait.c). */
-    *(volatile uint32_t *)((uintptr_t)g_xbox_mem_offset + 0x145030u) = 1;
     {
         void buffy_memory_patch(void);
         buffy_memory_patch();       /* ...and the engine's heaps, above it */

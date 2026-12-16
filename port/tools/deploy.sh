@@ -6,8 +6,11 @@
 # Run after every rebuild. Saves (GAME/SaveData) are never touched.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-SRC="$ROOT/game_files"
-DST="$ROOT/GAME"
+# In a git worktree the game data (game_files/, GAME/) is in the main checkout.
+DATA="$ROOT"
+[ -d "$DATA/game_files" ] || DATA="$(cd "$(git -C "$ROOT" rev-parse --git-common-dir)/.." && pwd)"
+SRC="$DATA/game_files"
+DST="$DATA/GAME"
 BIN="$ROOT/port/build/Release"
 
 mkdir -p "$DST"

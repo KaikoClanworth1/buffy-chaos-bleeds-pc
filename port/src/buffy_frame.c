@@ -24,7 +24,7 @@
 
 #pragma comment(lib, "winmm.lib")
 
-void D3DDevice_Swap_0013A070_orig(void);
+uint32_t buffy_d3d_swap(void);              /* buffy_d3d.c */
 void buffy_settings_frame(void);
 void buffy_mods_frame(void);
 void xbox_HangMonitorBeat(void);
@@ -289,7 +289,8 @@ void D3DDevice_Swap_0013A070(void)
         void buffy_native_present(void);
         nv2a_gpu_queue_flip(1);
         buffy_native_present();             /* native mode: player 2's view to its window / half */
-        D3DDevice_Swap_0013A070_orig();
+        g_eax = buffy_d3d_swap();
+        g_esp += 8;                         /* ret 4 */
         return;
     }
     {
@@ -357,7 +358,8 @@ void D3DDevice_Swap_0013A070(void)
             last = now;
         }
     }
-    D3DDevice_Swap_0013A070_orig();
+    g_eax = buffy_d3d_swap();
+    g_esp += 8;                             /* ret 4 */
     {
         /* the next frame's work starts now (frame interpolation, buffy_native.c) */
         extern LARGE_INTEGER g_frame_begin;
