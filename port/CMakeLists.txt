@@ -86,6 +86,7 @@ target_include_directories(${PROJECT_NAME} PRIVATE
     ${XBOXRECOMP_DIR}/include
 )
 
+target_compile_definitions(${PROJECT_NAME} PRIVATE BUFFY_VERSION="${BUFFY_VERSION}")   # (bug reports say it)
 if(MSVC)
     # The generated translation units are large.
     target_compile_options(${PROJECT_NAME} PRIVATE /bigobj)
@@ -132,7 +133,7 @@ if(RECOMP_GEN_USA_SOURCES AND EXISTS "${BUFFY_USA_WORK}/addrmap.json")
         ${CMAKE_CURRENT_SOURCE_DIR}/src/recomp
         ${XBOXRECOMP_DIR}/include
     )
-    target_compile_definitions(buffy_chaos_bleeds_usa PRIVATE BUFFY_RELEASE_USA=1)
+    target_compile_definitions(buffy_chaos_bleeds_usa PRIVATE BUFFY_RELEASE_USA=1 BUFFY_VERSION="${BUFFY_VERSION}")
     if(MSVC)
         target_compile_options(buffy_chaos_bleeds_usa PRIVATE /bigobj)
     endif()
@@ -143,7 +144,7 @@ if(RECOMP_GEN_USA_SOURCES AND EXISTS "${BUFFY_USA_WORK}/addrmap.json")
 endif()
 
 # -- Launcher ("Buffy Launcher.exe"): install from the disc image, settings, mods
-add_executable(buffy_launcher WIN32 launcher/buffy_launcher.c launcher/unzip.c src/buffy_savefmt.c)
+add_executable(buffy_launcher WIN32 launcher/buffy_launcher.c launcher/unzip.c launcher/report.c src/buffy_savefmt.c)
 set_target_properties(buffy_launcher PROPERTIES OUTPUT_NAME "Buffy Launcher")
 target_compile_definitions(buffy_launcher PRIVATE UNICODE _UNICODE _CRT_SECURE_NO_WARNINGS BUFFY_VERSION="${BUFFY_VERSION}")
 if(MSVC)

@@ -21,6 +21,7 @@
 #include <android/log.h>
 #include <android/native_window.h>
 #include <android_native_app_glue.h>
+#include <fcntl.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -37,8 +38,39 @@ int  buffy_game_main(void);
 void buffy_audio_pause(int paused);
 void android_movie_pause(int paused);   /* android_movie.c */
 
-/* ── stderr / stdout into logcat: a pipe read by a thread of our own ── */
+/* ── stderr / stdout into logcat: a pipe read by a thread of our own ──
+ * ... and into buffy_log.txt in the game folder, as the Windows build (the
+ * two runs before stay as buffy_log_previous.txt and buffy_log_previous2.txt):
+ * the launcher's Report a problem puts them in its zip (ProblemReport.java),
+ * since an app cannot read logcat. 8 MB a run at most. */
 static int s_log_pipe[2];
+static int s_log_file = -1;
+static size_t s_log_written;
+#define LOG_FILE_MAX (8u << 20)
+
+static void log_line(const char *line)
+{
+    size_t n = strlen(line);
+    __android_log_write(ANDROID_LOG_INFO, "buffy", line);
+    if (s_log_file >= 0 && s_log_written < LOG_FILE_MAX) {
+        s_log_written += n + 1;
+        if (write(s_log_file, line, n) < 0 || write(s_log_file, "\n", 1) < 0)
+            s_log_written = LOG_FILE_MAX;
+        else if (s_log_written >= LOG_FILE_MAX)
+            (void)!write(s_log_file, "(the log is full: the rest is in logcat only)\n", 46);
+    }
+}
+
+static void log_file_open(const char *dir)
+{
+    char path[1024], prev[1024], prev2[1024];
+    snprintf(path, sizeof path, "%s/buffy_log.txt", dir);
+    snprintf(prev, sizeof prev, "%s/buffy_log_previous.txt", dir);
+    snprintf(prev2, sizeof prev2, "%s/buffy_log_previous2.txt", dir);
+    rename(prev, prev2);
+    rename(path, prev);
+    s_log_file = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0664);
+}
 
 static void *log_thread(void *arg)
 {
@@ -53,12 +85,12 @@ static void *log_thread(void *arg)
         while ((nl = strchr(line, '\n')) != NULL) {
             *nl = 0;
             if (*line)
-                __android_log_write(ANDROID_LOG_INFO, "buffy", line);
+                log_line(line);
             line = nl + 1;
         }
         have = strlen(line);
         if (have >= sizeof buf - 256) {         /* a very long line: out as it is */
-            __android_log_write(ANDROID_LOG_INFO, "buffy", line);
+            log_line(line);
             have = 0;
         } else {
             memmove(buf, line, have);
@@ -241,6 +273,10 @@ void android_main(struct android_app *app)
 {
     const char *home = getenv("BUFFY_HOME");
     const char *data = home && *home ? home : app->activity->externalDataPath;
+    if (data) {
+        mkdir(data, 0775);
+        log_file_open(data);
+    }
     log_to_logcat();
     fprintf(stderr, "[ANDROID] Buffy the Vampire Slayer: Chaos Bleeds -- data in %s\n", data ? data : "?");
     if (data) {

@@ -18,6 +18,8 @@
     <!-- The game folder is in shared storage (games/Buffy Chaos Bleeds), as the PC build's. -->
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
     <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- Report a problem, Suggest an idea (PortsClient.java): only when Send is pressed. -->
+    <uses-permission android:name="android.permission.INTERNET" />
 
     <application android:label="Buffy: Chaos Bleeds"
                  android:icon="@mipmap/ic_launcher"

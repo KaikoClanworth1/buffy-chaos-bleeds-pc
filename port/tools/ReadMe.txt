@@ -83,13 +83,21 @@ PC options (in the game's own menus):
   Alt+Enter or F11 switches between a window and borderless fullscreen.
   These are saved in buffy_settings.ini beside the exe.
 
-Bug reports: click the left stick (any controller) or press F12 while
-playing, and the game saves a folder in bug_reports\ beside the exe: a
-screenshot, what the game is doing (level, players, settings, mods) and the
-log. It works even if the game has frozen. The launcher's Play tab opens the
-folder; Settings can turn the button off.
+Reporting a problem: click the left stick (any controller) or press F4 while
+playing (F12 still works), and the game saves a folder in bug_reports\ beside
+the exe: a screenshot, what the game is doing (level, players, settings, mods)
+and the log. It works even if the game has frozen. Settings can turn the
+button off. Then press Report a problem on the launcher's Play tab: it asks
+what happened, and Send report sends it to the port's maker: your answers,
+the logs of the last three runs, your settings, your mod list, how many saves
+you have and their sizes (never a save or its name) and the last day's
+captures. IP addresses and your Windows user name are taken out. Save as a
+zip sends nothing: it makes the same zip in Reports\ for a GitHub issue.
+Suggest an idea sends an idea; My reports shows the answers. Nothing is sent
+until you press Send.
 If the game closes unexpectedly, buffy_log.txt beside the exe records why
-(the run before that is kept as buffy_log_previous.txt); if it freezes for 15
+(the two runs before that are kept as buffy_log_previous.txt and
+buffy_log_previous2.txt); if it freezes for 15
 seconds, where it is stuck goes into the log too. Frame rate is shown in the window title.
 Closing the window quits the game.
 
