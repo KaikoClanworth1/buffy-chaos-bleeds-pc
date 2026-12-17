@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/images/banner.svg" alt="Chaos Bleeds: PC port" width="100%">
+  <img src="docs/images/logo.png" alt="Buffy the Vampire Slayer: Chaos Bleeds" width="480">
 </p>
 
 <h1 align="center">Buffy the Vampire Slayer: Chaos Bleeds — PC Port</h1>
@@ -159,6 +159,6 @@ More in [CONTRIBUTORS.md](CONTRIBUTORS.md).
 
 This is an unofficial fan project, not affiliated with or endorsed by 20th Century Studios, Vivendi Universal Games, Eurocom or Microsoft. *Buffy the Vampire Slayer*, *Chaos Bleeds* and all related names and characters belong to their owners.
 
-No disc image, game data or game code is in this repository, original or translated. The programs in the [releases](../../releases) contain the game's code, translated for Windows and Android, and none of the disc's pictures, sounds, movies or other data; they do not run without your own disc image. The pictures above show the port running; what they show belongs to the game's owners.
+No disc image, game data or game code is in this repository, original or translated. The programs in the [releases](../../releases) contain the game's code, translated for Windows and Android, and none of the disc's pictures, sounds, movies or other data; they do not run without your own disc image. The logo and pictures above identify the game and show the port running; what they show belongs to the game's owners.
 
 The parts the port is built on keep their own licences: see [xboxrecomp/LICENSE](xboxrecomp/LICENSE), [xboxrecomp/NOTICE](xboxrecomp/NOTICE) and the folders in `xboxrecomp/third_party`.
