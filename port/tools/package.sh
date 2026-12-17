@@ -25,6 +25,16 @@ cp -f "$ROOT/GAME/ShaderCache/"*.cso "$OUT/ShaderCache/" 2>/dev/null || true
 cp -f "$ROOT/GAME/ShaderCache/"*.spv "$OUT/ShaderCache/" 2>/dev/null || true   # (Vulkan's, compiled by glslang)
 mkdir -p "$OUT/mods" && cp -r "$ROOT/port/mods/"* "$OUT/mods/"
 [ -n "$VER" ] || { echo "no BUFFY_VERSION in port/CMakeLists.txt"; exit 1; }
-( cd "$ROOT/dist" && rm -f "$ZIP" && powershell -NoProfile -Command \
-    "Compress-Archive -Path 'Buffy Chaos Bleeds PC' -DestinationPath '$ZIP'" )
+# (Python, not Compress-Archive: that one writes the folders with backslashes,
+# which unzip on Linux and the Steam Deck turns into a heap of odd file names)
+( cd "$ROOT/dist" && python - "$ZIP" <<'EOF'
+import os, sys, zipfile
+top = 'Buffy Chaos Bleeds PC'
+with zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as z:
+    for d, _, files in sorted(os.walk(top)):
+        for f in sorted(files):
+            p = os.path.join(d, f)
+            z.write(p, p.replace(os.sep, '/'))
+EOF
+)
 echo "packaged v$VER: $OUT ($(du -sh "$OUT" | cut -f1)), dist/$ZIP $(du -h "$ROOT/dist/$ZIP" | cut -f1)"
