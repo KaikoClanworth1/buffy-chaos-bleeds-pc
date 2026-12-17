@@ -1,5 +1,7 @@
 # Native renderer
 
+> **Since 1.1.0** the Xbox Direct3D 8 library described below no longer runs: the port answers its calls (`port/src/buffy_d3d.c`) and keeps the state the native renderer reads. The emulated renderer went in 0.5. What follows is the plan and its history.
+
 **Goal:** draw the game with Direct3D 11 from its Direct3D 8 calls, instead of emulating the Xbox GPU (NV2A) from the command stream. The emulated renderer stays in as a fallback and as the reference to compare against.
 
 ## Status

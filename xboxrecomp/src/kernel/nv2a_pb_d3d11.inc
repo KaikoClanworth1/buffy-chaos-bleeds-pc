@@ -1343,7 +1343,7 @@ static void gpu_dark_sample(GpuSurface *s, IDXGISwapChain *swap)
  * flip (gpu_snapshot, after the texture-pack code, which writes the PNG). */
 static WCHAR s_snap_dir[MAX_PATH];
 static volatile LONG s_snap_want;          /* 1: window 1's frame next, 2: then player 2's */
-static char  s_title_note[64];
+static char  s_title_note[128];
 static DWORD s_title_note_until;
 
 void nv2a_gpu_request_snapshot(const WCHAR *dir)
@@ -1354,7 +1354,7 @@ void nv2a_gpu_request_snapshot(const WCHAR *dir)
 
 void nv2a_gpu_title_note(const char *text, unsigned ms)
 {
-    strcpy_s(s_title_note, sizeof s_title_note, text);
+    strncpy_s(s_title_note, sizeof s_title_note, text, _TRUNCATE);
     s_title_note_until = GetTickCount() + ms;
 }
 
@@ -1433,7 +1433,7 @@ static void gpu_show_after(void)
         static unsigned frames;
         frames++;
         if (GetTickCount() - t0 >= 1000) {
-            char title[128];
+            char title[256];
             sprintf_s(title, sizeof title,
                       "Buffy the Vampire Slayer: Chaos Bleeds  -  %u fps%s%s", frames,
                       (int)(s_title_note_until - GetTickCount()) > 0 ? "  -  " : "",

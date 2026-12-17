@@ -152,7 +152,7 @@ From v0.3.0 the launcher updates itself. When it starts, it checks [Releases](ht
 
 **Set up:**
 
-1. Download **Buffy-Chaos-Bleeds-Android-v1.0.3.apk** from [Releases](https://github.com/KaikoClanworth1/buffy-chaos-bleeds-pc/releases/latest) and install it. Android asks you to allow installing apps from your browser or file manager first.
+1. Download **Buffy-Chaos-Bleeds-Android-v1.1.0.apk** from [Releases](https://github.com/KaikoClanworth1/buffy-chaos-bleeds-pc/releases/latest) and install it. Android asks you to allow installing apps from your browser or file manager first.
 2. Copy your `.iso` or `.xiso` to the phone.
 3. Open the app and allow **All files access** when it asks. The game lives in `games/Buffy Chaos Bleeds` on the phone's storage, laid out like the PC game folder, so you can copy saves and mods between the two.
 4. On the **Install** tab, pick your disc image and wait for it to unpack. Then press **Play**.
@@ -273,7 +273,9 @@ flowchart LR
 - **Which one is running:** turn on **Debug overlay** in Settings. Its **RENDERER** line says Vulkan or Direct3D 11. `buffy_log.txt` says so too, and says why if Vulkan wasn't available.
 - **Shaders:** the game's shaders are compiled for each API the first time they're needed and kept in `ShaderCache\`. The release ships the common ones, so a new install doesn't stutter. Deleting the folder is safe; it fills again as you play.
 - **Everything works on both:** frame interpolation, split screen and two-window co-op, texture packs, the FPS counter, the debug overlay, screenshots and bug reports.
-- **No Xbox GPU is emulated.** Since 0.5 the game's Direct3D 8 runs in its own no-GPU mode, so the port doesn't emulate the Xbox graphics chip, its command buffer or its display timing at all. The old **Emulated Xbox GPU** renderer is gone; a setting that still names it starts Vulkan.
+- **No Xbox GPU is emulated, and no Xbox Direct3D library runs.** Since 1.1.0 the port answers the game's Direct3D 8 calls itself and draws with your graphics card, so there is no Xbox graphics chip, command buffer or display timing left.
+- **More memory.** The game's two memory pools are 208 MB together (44 MB on the Xbox), and your PC only gives what the game uses.
+- The old **Emulated Xbox GPU** renderer is gone; a setting that still names it starts Vulkan.
 - **Tested so far** on NVIDIA. If you play on AMD, Intel or a Steam Deck, a report of how Vulkan runs is very welcome.
 
 ---

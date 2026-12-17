@@ -370,7 +370,8 @@ static void add_mods(Zip *z, const WCHAR *game_dir)
         do {
             if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || fd.cFileName[0] == L'.')
                 continue;
-            swprintf_s(path, MAX_PATH, L"%s\\mods\\%s\\mod.ini", game_dir, fd.cFileName);
+            if (_snwprintf_s(path, MAX_PATH, _TRUNCATE, L"%s\\mods\\%s\\mod.ini", game_dir, fd.cFileName) < 0)
+                continue;                   /* (a path too long to be one) */
             if (!(d = read_file(path, &size, 16u << 10)))
                 continue;
             text_printf(&t, "\r\n==== mods\\%ls\\mod.ini (%u bytes)\r\n", fd.cFileName, (unsigned)size);

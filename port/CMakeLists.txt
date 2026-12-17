@@ -37,8 +37,8 @@ set(XBOXRECOMP_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../xboxrecomp" CACHE PATH
     "Path to the xboxrecomp toolkit root directory")
 
 # Builds the runtime libraries and provides the 'xboxrecomp' umbrella target.
-# No Xbox GPU is emulated: the game's D3D runs in its no-GPU mode and draws
-# through the native renderer (src/buffy_native.c, src/buffy_d3d.c).
+# No Xbox GPU is emulated: the port answers the game's Direct3D calls
+# (src/buffy_d3d.c) and draws with the native renderer (src/buffy_native.c).
 set(XBOXRECOMP_GPU_EMULATION OFF CACHE BOOL "" FORCE)
 add_subdirectory(${XBOXRECOMP_DIR} ${CMAKE_BINARY_DIR}/xboxrecomp)
 

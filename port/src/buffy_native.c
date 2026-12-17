@@ -1,13 +1,11 @@
 /**
  * The native renderer (docs/native-renderer.md). Phase 1: the foundation.
  *
- * The game draws through the Xbox D3D8 library (translated with the rest of
- * the code). The native renderer hooks its draw calls and reads the library's
- * own state at each draw -- render states, texture stages, bound textures,
- * vertex streams, vertex shader -- to draw with the PC's GPU directly. No
- * Xbox GPU is emulated: the library runs in its own no-GPU mode, and the
- * NV2A pushbuffer it still writes is retired unread (main.c,
- * buffy_d3d.c).
+ * The game's Direct3D 8 calls are answered by the port (buffy_d3d.c), which
+ * keeps the state -- render states, texture stages, bound textures, vertex
+ * streams, vertex shader -- and the native renderer draws from it with the
+ * PC's GPU directly. No Xbox GPU and no Xbox Direct3D library: there is no
+ * pushbuffer.
  *
  * This phase captures that state and reports it (BUFFY_NATIVE_LOG): a
  * per-frame summary, and every draw of one frame in full, to check the
