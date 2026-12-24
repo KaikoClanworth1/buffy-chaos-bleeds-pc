@@ -424,6 +424,18 @@ void XInventory_ReStoreInventoryForContinuePoints_00055B80(void)
 #define START_WILLOW       11
 
 
+/* XGamePad's table of which controller each player has (story mode: player 0
+ * -> controller 0, the rest -1). The North American release's XGamePad is
+ * four bytes shorter before it, so the table is at another offset there --
+ * a struct offset, which the address map between the releases does not
+ * cover. (Issue 9: with +0xCA8 on that release, player 2's character was
+ * given controller 1.) */
+#ifdef BUFFY_RELEASE_USA
+#define PAD_MAP 0xCA4u
+#else
+#define PAD_MAP 0xCA8u
+#endif
+
 static int in_multiplayer(void)
 {
     uint32_t app = MEM32(0x26D868);
@@ -497,16 +509,16 @@ static void coop_spawn(uint32_t trig, uint32_t a1, uint32_t a2, uint32_t a3, int
     h = MEM32(p2 + 0x14C);
     if (h)
         MEM8(h + 0x719) = 1;
-    /* The game pad object (0x26EBB8) maps players to controllers at +0xCA8
+    /* The game pad object (0x26EBB8) maps players to controllers at +PAD_MAP
      * (story mode: player 0 -> controller 0, the rest -1): player 2 uses
      * controller 2. */
     if (MEM32(0x26EBB8))
-        MEM32(MEM32(0x26EBB8) + 0xCA8 + 4) = 1;
+        MEM32(MEM32(0x26EBB8) + PAD_MAP + 4) = 1;
     {
         uint32_t gp = MEM32(0x26EBB8);
         if (gp && getenv("BUFFY_MODS_LOG"))
             fprintf(stderr, "[MODS] co-op: pad map before %d %d %d %d, masks %08X %08X\n",
-                    (int)MEM32(gp + 0xCA8), (int)MEM32(gp + 0xCAC), (int)MEM32(gp + 0xCB0), (int)MEM32(gp + 0xCB4),
+                    (int)MEM32(gp + PAD_MAP), (int)MEM32(gp + PAD_MAP + 4), (int)MEM32(gp + PAD_MAP + 8), (int)MEM32(gp + PAD_MAP + 12),
                     MEM32(gp + 0x64), MEM32(gp + 0x68));
     }
     load_char_sounds((int)MEM32(p2 + 0x16C));
@@ -1364,7 +1376,7 @@ static void join_open(void)
         if (update)
             call_this0(update, w);
     }
-    call_this1(XHudScriptWnd_RestrictToPad_00051A50, w, s_join_who == 1 ? 1u : (gp ? MEM32(gp + 0xCA8) : 0u));
+    call_this1(XHudScriptWnd_RestrictToPad_00051A50, w, s_join_who == 1 ? 1u : (gp ? MEM32(gp + PAD_MAP) : 0u));
     s_join_wnd = w;
     s_join_pick = -1;
     if (s_screens == 2 && s_join_who == 1)
@@ -1877,7 +1889,7 @@ static void join_frame(void)
                 if (g_test_button && getenv("BUFFY_PICKUP_LOG")) {
                     uint32_t h1 = MEM32(p1 + 0x14C), gp = MEM32(0x26EBB8);
                     fprintf(stderr, "[MODS] (test) %s held: mode %02X, pressed %08X, multi-use mask %08X\n", g_test_button,
-                            MEM8(h1 + 0x749), gp ? MEM32(gp + MEM32(gp + 0xCA8) * 4 + 0x44) : 0, MEM32(0x1B89B0));
+                            MEM8(h1 + 0x749), gp ? MEM32(gp + MEM32(gp + PAD_MAP) * 4 + 0x44) : 0, MEM32(0x1B89B0));
                 }
             }
         }
@@ -2229,7 +2241,7 @@ static void draw_again(uint32_t app)
  *     +0xC0, GetAnalogStickSector), and player actions call into the camera
  *     (lock-on, first person), which must reach player 2's camera, not 1's.
  * The camera reads its controller through the player-0 entry of the pad map
- * (XGamePad +0xCA8: right stick for looking, the centring button), so during
+ * (XGamePad +PAD_MAP: right stick for looking, the centring button), so during
  * player 2's camera update the map's entries 0 and 1 are swapped too.
  *
  * The handler owns a few buffers (k_cam_ptrs); both snapshots share player
@@ -2282,15 +2294,15 @@ static void coop_pass2(uint32_t app)
     MEM32(0x26DC54) = p2;                         /* the story camera follows slot 0 */
     MEM32(0x26DC58) = p1;
     if (gp) {
-        map0 = MEM32(gp + 0xCA8);                 /* ...and reads slot 0's controller */
-        map1 = MEM32(gp + 0xCAC);
-        MEM32(gp + 0xCA8) = map1;
-        MEM32(gp + 0xCAC) = map0;
+        map0 = MEM32(gp + PAD_MAP);                 /* ...and reads slot 0's controller */
+        map1 = MEM32(gp + PAD_MAP + 4);
+        MEM32(gp + PAD_MAP) = map1;
+        MEM32(gp + PAD_MAP + 4) = map0;
     }
     call_this0(XItemHandler_Camera_DoUpdate_0003B930, h);
     if (gp) {
-        MEM32(gp + 0xCA8) = map0;
-        MEM32(gp + 0xCAC) = map1;
+        MEM32(gp + PAD_MAP) = map0;
+        MEM32(gp + PAD_MAP + 4) = map1;
     }
     MEM32(0x26DC54) = p1;
     MEM32(0x26DC58) = p2;
@@ -2320,7 +2332,7 @@ void XItemHandler_Player_DoUpdate_0007C5C0_orig(void);
  * spell is in her inventory -- and asks for inventory 0 (XGetInventory(0):
  * picking up, the stake, the inventory's selection). With player 2's
  * update run as player 0 -- the two slots swapped, the players' indices
- * (handler +0x719) and the pad map's first two entries (XGamePad +0xCA8)
+ * (handler +0x719) and the pad map's first two entries (XGamePad +PAD_MAP)
  * swapped to match, so player 2 still reads their own controller --
  * everything they do uses their own character, inventory and pad. It is all
  * put back afterwards. */
@@ -2345,8 +2357,8 @@ static void as_p0_enter(AsP0 *st)
     if (!st->p1 || !st->p2 || !(st->h1 = MEM32(st->p1 + 0x14C)) || !(st->h2 = MEM32(st->p2 + 0x14C)) || !gp
             || getenv("BUFFY_COOP_NO_ASP0"))
         return;
-    st->map0 = MEM32(gp + 0xCA8);
-    st->map1 = MEM32(gp + 0xCA8 + 4);
+    st->map0 = MEM32(gp + PAD_MAP);
+    st->map1 = MEM32(gp + PAD_MAP + 4);
     MEM32(0x26DC54) = st->p2;
     MEM32(0x26DC58) = st->p1;
     MEM8(st->h2 + 0x719) = 0;
@@ -2356,8 +2368,8 @@ static void as_p0_enter(AsP0 *st)
      * player 2's update (a stake) ends up theirs */
     if (MEM32(st->h2 + 0x6BC)) MEM8(MEM32(st->h2 + 0x6BC) + 0x60) = 0;
     if (MEM32(st->h1 + 0x6BC)) MEM8(MEM32(st->h1 + 0x6BC) + 0x60) = 1;
-    MEM32(gp + 0xCA8) = st->map1;
-    MEM32(gp + 0xCA8 + 4) = st->map0;
+    MEM32(gp + PAD_MAP) = st->map1;
+    MEM32(gp + PAD_MAP + 4) = st->map0;
     st->on = 1;
     s_asp0_p2 = st->p2;
 }
@@ -2376,8 +2388,8 @@ static void as_p0_leave(AsP0 *st)
     if (MEM32(st->h2 + 0x6BC)) MEM8(MEM32(st->h2 + 0x6BC) + 0x60) = 1;
     if (MEM32(st->h1 + 0x6BC)) MEM8(MEM32(st->h1 + 0x6BC) + 0x60) = 0;
     if (gp) {
-        MEM32(gp + 0xCA8) = st->map0;
-        MEM32(gp + 0xCA8 + 4) = st->map1;
+        MEM32(gp + PAD_MAP) = st->map0;
+        MEM32(gp + PAD_MAP + 4) = st->map1;
     }
     st->on = 0;
     s_asp0_p2 = 0;
@@ -2688,13 +2700,13 @@ void EXApp_MainUpdate_000BD240(void)
     }
     {
         /* A player choosing a character: their pad-map entry (XGamePad
-         * +0xCA8 + player * 4) is pointed at an unused pad for the game's
+         * +PAD_MAP + player * 4) is pointed at an unused pad for the game's
          * update, so their character and camera stand still; the page reads
          * its controller directly (RestrictToPad). */
         uint32_t gp = MEM32(0x26EBB8), slot = 0, saved = 0;
         int who = s_join_wnd && !s_join_closing && (s_join_who == 0 || MEM32(0x26DC58)) ? s_join_who : -1;
         if (gp && who >= 0) {
-            slot = gp + 0xCA8 + (uint32_t)who * 4;
+            slot = gp + PAD_MAP + (uint32_t)who * 4;
             saved = MEM32(slot);
             MEM32(slot) = 3;
         }
@@ -2815,7 +2827,7 @@ static void buffy_coop_log_cameras(void)
         uint32_t gp = MEM32(0x26EBB8);
         int i;
         for (i = 0; gp && i < 2; i++) {
-            int pad = (int)MEM32(gp + 0xCA8 + i * 4);
+            int pad = (int)MEM32(gp + PAD_MAP + i * 4);
             float v[4] = { 0, 0, 0, 0 };
             if (pad >= 0 && pad < 4)
                 memcpy(v, (const void *)XBOX_PTR(gp + pad * 64 + 0x84), 16);
@@ -3044,13 +3056,13 @@ void XHudScriptWnd_Update_00052DD0(void)
         return;
     }
     gp = MEM32(0x26EBB8);
-    m0 = gp ? MEM32(gp + 0xCA8) : 0;
-    m1 = gp ? MEM32(gp + 0xCAC) : 0;
-    if (gp) { MEM32(gp + 0xCA8) = m1; MEM32(gp + 0xCAC) = m0; }
+    m0 = gp ? MEM32(gp + PAD_MAP) : 0;
+    m1 = gp ? MEM32(gp + PAD_MAP + 4) : 0;
+    if (gp) { MEM32(gp + PAD_MAP) = m1; MEM32(gp + PAD_MAP + 4) = m0; }
     s_hud_p2 = 1;
     XHudScriptWnd_Update_00052DD0_orig();
     s_hud_p2 = 0;
-    if (gp) { MEM32(gp + 0xCA8) = m0; MEM32(gp + 0xCAC) = m1; }
+    if (gp) { MEM32(gp + PAD_MAP) = m0; MEM32(gp + PAD_MAP + 4) = m1; }
 }
 
 /* buffy_input.c: while player 2 is in a story level, controller 2's Back is
@@ -4225,7 +4237,7 @@ static void coop_drop_out(void)
     MEM8(p2 + 0x69) = 0;
     MEM32(0x26DC58) = 0;
     if (gp)
-        MEM32(gp + 0xCA8 + 4) = 0xFFFFFFFFu;
+        MEM32(gp + PAD_MAP + 4) = 0xFFFFFFFFu;
     s_p2_row = -1;
     s_cam2_valid = 0;
     s_inv_1 = s_inv_2 = 0;
@@ -4375,7 +4387,7 @@ void XApp_CreatePauseMenu_0002D640_orig(void);
 void XApp_CreatePauseMenu_0002D640(void)
 {
     uint32_t app = g_ecx, pad = MEM32(g_esp + 4), gp = MEM32(0x26EBB8);
-    int p2 = s_story_coop && MEM32(0x26DC58) && gp && pad == MEM32(gp + 0xCA8 + 4) && pad != MEM32(gp + 0xCA8)
+    int p2 = s_story_coop && MEM32(0x26DC58) && gp && pad == MEM32(gp + PAD_MAP + 4) && pad != MEM32(gp + PAD_MAP)
              && !in_multiplayer();
     s_p2_pause = p2;
     if ((s_story_coop || s_p1_change) && !in_multiplayer()) {
@@ -4386,7 +4398,7 @@ void XApp_CreatePauseMenu_0002D640(void)
         g_ecx = regs[0]; g_ebx = regs[1]; g_esi = regs[2]; g_edi = regs[3];
     }
     if (getenv("BUFFY_MODS_LOG"))
-        fprintf(stderr, "[MODS] pause menu for pad %d (player 2's pad %d)\n", (int)pad, gp ? (int)MEM32(gp + 0xCAC) : -9);
+        fprintf(stderr, "[MODS] pause menu for pad %d (player 2's pad %d)\n", (int)pad, gp ? (int)MEM32(gp + PAD_MAP + 4) : -9);
     XApp_CreatePauseMenu_0002D640_orig();
     if (p2 && MEM32(app + 0x84)) {
         uint32_t eax = g_eax;

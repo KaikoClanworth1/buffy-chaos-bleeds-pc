@@ -693,6 +693,17 @@ void XInputGetState_0018FAFA(void)
                     g.sThumbLX, g.sThumbLY);
             px = x; pz = z;
             t = GetTickCount();
+            {
+                /* (and player 2's, in story co-op: which controller moves whom) */
+                uint32_t it2 = MEM32(0x26DC58u);
+                if (it2 && it2 != it) {
+                    float x2, z2;
+                    uint32_t vx = MEM32(it2 + 0xAC), vz = MEM32(it2 + 0xB4);
+                    memcpy(&x2, &vx, 4);
+                    memcpy(&z2, &vz, 4);
+                    fprintf(stderr, "[POS2] %.2f %.2f\n", x2, z2);
+                }
+            }
         }
     }
     if (buffy_settings_invert_camera_x())      /* launcher: invert camera left / right */
