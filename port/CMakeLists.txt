@@ -13,7 +13,7 @@ project(buffy_chaos_bleeds C CXX)
 # The release version: the launcher compares it with the newest release on
 # GitHub (its updater), and tools/package.sh names the zip after it. Raise it
 # for each release, matching the release tag (v0.3.0).
-set(BUFFY_VERSION "1.1.1")
+set(BUFFY_VERSION "1.2.0")
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -74,6 +74,7 @@ set(GAME_SOURCES
     src/buffy_savefmt.c
     src/buffy_native.c
     src/buffy_d3d.c
+    src/buffy_achievements.c
 )
 
 add_executable(${PROJECT_NAME} WIN32
@@ -93,9 +94,13 @@ if(MSVC)
     target_compile_options(${PROJECT_NAME} PRIVATE /bigobj)
 endif()
 
+# Recomp Achievements (RecompLauncher): its small library, as it comes
+# (third_party/rl_achievements; src/buffy_achievements.c uses it).
+add_subdirectory(third_party/rl_achievements/sdk ${CMAKE_BINARY_DIR}/rl_achievements EXCLUDE_FROM_ALL)
+
 target_link_libraries(${PROJECT_NAME} PRIVATE
     d3d11 dxgi dxguid xinput winmm dbghelp
-    xbox_kernel
+    xbox_kernel rl_achievements
 )
 
 # -- The North American release: buffy_chaos_bleeds_usa.exe ---------------------
@@ -140,7 +145,7 @@ if(RECOMP_GEN_USA_SOURCES AND EXISTS "${BUFFY_USA_WORK}/addrmap.json")
     endif()
     target_link_libraries(buffy_chaos_bleeds_usa PRIVATE
         d3d11 dxgi dxguid xinput winmm dbghelp
-        xbox_kernel
+        xbox_kernel rl_achievements
     )
 endif()
 

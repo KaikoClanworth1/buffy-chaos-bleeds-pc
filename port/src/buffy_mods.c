@@ -784,6 +784,13 @@ static void music_resume(void)
 
 /* ── loading ───────────────────────────────────────────────────────────── */
 
+/* Is any mod ticked? (Achievements are then kept as casual: buffy_achievements.c.) */
+static int s_any_enabled;
+int buffy_mods_any_enabled(void)
+{
+    return s_any_enabled;
+}
+
 void buffy_mods_load(void)
 {
     wchar_t base[MAX_PATH], list[MAX_PATH], *slash;
@@ -810,6 +817,7 @@ void buffy_mods_load(void)
         if (GetFileAttributesW(dir) == INVALID_FILE_ATTRIBUTES)
             continue;
         fprintf(stderr, "[MODS] %s\n", line);
+        s_any_enabled = 1;
         read_patches(dir);
         wcscat_s(dir, MAX_PATH, L"\\files");
         if (GetFileAttributesW(dir) == INVALID_FILE_ATTRIBUTES)

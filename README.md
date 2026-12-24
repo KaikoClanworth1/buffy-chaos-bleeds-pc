@@ -83,6 +83,7 @@ Your disc image is only read, never changed. Installing takes about 4 minutes. L
 - ✅ **PC options in the game's own menu**: *Options → PC Settings*, and *Exit* on the main menu.
 - ✅ **English, French, German and Spanish** (European release).
 - ✅ **A launcher** that installs, sets up and updates the game, and backs up your saves.
+- ✅ **In [RecompLauncher](https://recomplauncher.com/game/buffy-chaos-bleeds-pc)**: one-click setup, settings on the game's page, save backups and **achievements**.
 
 **Updates.** When a newer version is out, the launcher says so. Nothing is replaced until you press **Update**, and your saves, settings and own mods are kept.
 
@@ -154,6 +155,7 @@ The port and every update are free and stay free. Supporting is optional and unl
 - **KaikoClanworth**: project lead, direction and testing.
 - **[Claude Code](https://claude.com/claude-code)** (Anthropic's AI coding assistant) wrote most of the port's code, tools and docs.
 - **[xboxrecomp](https://github.com/sp00nznet/xboxrecomp)** by sp00nznet: the recompiler and Xbox runtime the port is built on.
+- **[Recomp Achievements](https://github.com/elripalda/RecompAchievements)** by Ripalda, for achievements in RecompLauncher.
 - **[glslang](https://github.com/KhronosGroup/glslang)** and **[Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers)** by the Khronos Group, **[volk](https://github.com/zeux/volk)** by Arseny Kapoulkine and the **[Vulkan Memory Allocator](https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator)** by AMD, for Vulkan. **[Capstone](https://www.capstone-engine.org/)** for disassembly and **[FFmpeg](https://ffmpeg.org/)** for the movies (downloaded separately, not bundled).
 - **Eurocom** and **Vivendi Universal Games** made and published the original game.
 
@@ -165,4 +167,4 @@ This is an unofficial fan project, not affiliated with or endorsed by 20th Centu
 
 No disc image, game data or game code is in this repository, original or translated. The programs in the [releases](../../releases) contain the game's code, translated for Windows and Android, and none of the disc's pictures, sounds, movies or other data; they do not run without your own disc image. The logo and pictures above identify the game and show the port running; what they show belongs to the game's owners.
 
-The parts the port is built on keep their own licences: see [xboxrecomp/LICENSE](xboxrecomp/LICENSE), [xboxrecomp/NOTICE](xboxrecomp/NOTICE) and the folders in `xboxrecomp/third_party`.
+The parts the port is built on keep their own licences: see [xboxrecomp/LICENSE](xboxrecomp/LICENSE), [xboxrecomp/NOTICE](xboxrecomp/NOTICE), the folders in `xboxrecomp/third_party` and [port/third_party/rl_achievements](port/third_party/rl_achievements/LICENSE).

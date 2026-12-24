@@ -453,6 +453,10 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
     {
         void buffy_mods_load(void);
         buffy_mods_load();          /* ticked mods overlay the game folder */
+        {
+            void buffy_achievements_start(void);
+            buffy_achievements_start();     /* Recomp Achievements, under RecompLauncher */
+        }
     }
     printf("Loading XBE...\n");
 

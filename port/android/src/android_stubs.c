@@ -44,3 +44,7 @@ const char *buffy_platform_text(void)
     snprintf(text, sizeof text, "Android %s (API %s), %s, %s", release, sdk, model, soc);
     return text;
 }
+
+/* Recomp Achievements (src/buffy_achievements.c): not in the Android build yet. */
+void buffy_achievements_start(void) {}
+void buffy_achievements_frame(void) {}

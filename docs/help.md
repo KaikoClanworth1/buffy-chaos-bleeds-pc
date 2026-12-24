@@ -56,3 +56,13 @@ IP addresses and your Windows user name are taken out of every text file in it.
 From v0.3.0 the launcher updates itself. When it starts, it checks [Releases](https://github.com/KaikoClanworth1/buffy-chaos-bleeds-pc/releases) and offers any newer version. You can also press **Check now** in the **Updates** box on the **Play** tab. An update replaces the programs, shaders and the mods that come with the release. Your saves, settings and your own mods are kept. The download is checked against the SHA-256 that GitHub lists before anything is replaced. To stop the check at startup, untick **Check when the launcher starts**.
 
 **Coming from v0.1.0 or v0.2.0:** those versions have no updater. Download the latest zip once and unzip it over your launcher's folder.
+
+---
+
+## Achievements in RecompLauncher
+
+Started from [RecompLauncher](https://recomplauncher.com/game/buffy-chaos-bleeds-pc), the game tells it what you've done: each story level you finish, the secrets you find and your Slayer ratings. RecompLauncher shows the achievements and keeps them.
+
+- **Outside RecompLauncher** nothing is sent anywhere, and the game plays the same.
+- **Earned while you play** counts in full. What a loaded save already had is kept, but not ranked.
+- **With a mod ticked**, achievements are kept as casual, since mods can change the game.

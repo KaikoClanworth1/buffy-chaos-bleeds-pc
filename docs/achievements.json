@@ -1,0 +1,166 @@
+{
+ "format": 1,
+ "game": "buffy-chaos-bleeds-pc",
+ "source": "events",
+ "console": "xbox",
+ "versions": ">=1.2.0",
+ "achievements": [
+  {
+   "id": 1,
+   "title": "Welcome to the Hellmouth",
+   "description": "Finish level 1, Magic Box",
+   "points": 5,
+   "type": "progression",
+   "event": "level_01",
+   "icon": "book"
+  },
+  {
+   "id": 2,
+   "title": "Grave Business",
+   "description": "Finish level 2, Cemetery",
+   "points": 5,
+   "type": "progression",
+   "event": "level_02",
+   "icon": "skull"
+  },
+  {
+   "id": 3,
+   "title": "Bad Blood",
+   "description": "Finish level 3, Blood Factory",
+   "points": 5,
+   "type": "progression",
+   "event": "level_03",
+   "icon": "flame"
+  },
+  {
+   "id": 4,
+   "title": "Home Again",
+   "description": "Finish level 4, Magic Box Revisited",
+   "points": 10,
+   "type": "progression",
+   "event": "level_04",
+   "icon": "book"
+  },
+  {
+   "id": 5,
+   "title": "Night on the Town",
+   "description": "Finish level 5, Downtown Sunnydale",
+   "points": 10,
+   "type": "progression",
+   "event": "level_05",
+   "icon": "moon"
+  },
+  {
+   "id": 6,
+   "title": "Visiting Hours",
+   "description": "Finish level 6, Sunnydale Hospital",
+   "points": 10,
+   "type": "progression",
+   "event": "level_06",
+   "icon": "heart"
+  },
+  {
+   "id": 7,
+   "title": "School Hard",
+   "description": "Finish level 7, High School",
+   "points": 10,
+   "type": "progression",
+   "event": "level_07",
+   "icon": "castle"
+  },
+  {
+   "id": 8,
+   "title": "Rock Bottom",
+   "description": "Finish level 8, Old Quarry",
+   "points": 10,
+   "type": "progression",
+   "event": "level_08",
+   "icon": "mountain"
+  },
+  {
+   "id": 9,
+   "title": "Hush-Hush",
+   "description": "Finish level 9, The Initiative",
+   "points": 10,
+   "type": "progression",
+   "event": "level_09",
+   "icon": "shield"
+  },
+  {
+   "id": 10,
+   "title": "Retail Therapy",
+   "description": "Finish level 10, Sunnydale Mall",
+   "points": 25,
+   "type": "progression",
+   "event": "level_10",
+   "icon": "coins"
+  },
+  {
+   "id": 11,
+   "title": "Feeding Time",
+   "description": "Finish level 11, Sunnydale Zoo",
+   "points": 25,
+   "type": "progression",
+   "event": "level_11",
+   "icon": "leaf"
+  },
+  {
+   "id": 12,
+   "title": "The First Shall Be Last",
+   "description": "Finish level 12, The First's Lair",
+   "points": 50,
+   "type": "win",
+   "event": "level_12",
+   "icon": "crown"
+  },
+  {
+   "id": 20,
+   "title": "Something Hidden",
+   "description": "Find a secret in any level",
+   "points": 5,
+   "event": "secret_found",
+   "icon": "secret"
+  },
+  {
+   "id": 21,
+   "title": "Nothing Gets Past You",
+   "description": "Find every secret in one level and finish it",
+   "points": 10,
+   "event": "secrets_level",
+   "icon": "key"
+  },
+  {
+   "id": 22,
+   "title": "Watcher's Diary",
+   "description": "Find every secret in every level",
+   "points": 50,
+   "event": "secrets_all",
+   "icon": "map"
+  },
+  {
+   "id": 23,
+   "title": "The Chosen One",
+   "description": "Earn the highest Slayer rating on a level",
+   "points": 25,
+   "event": "rating_top",
+   "icon": "star"
+  },
+  {
+   "id": 24,
+   "title": "Once More, with Feeling",
+   "description": "Earn the highest Slayer rating on every level",
+   "points": 50,
+   "bonus": true,
+   "event": "rating_top_all",
+   "icon": "sparkles"
+  }
+ ],
+ "leaderboards": [
+  {
+   "id": 1,
+   "title": "Slayer Rating",
+   "description": "Your level ratings added up, over all twelve levels",
+   "format": "score"
+  }
+ ]
+}

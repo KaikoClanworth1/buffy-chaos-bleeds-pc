@@ -127,6 +127,12 @@ void buffy_settings_load(void)
         s_vsync = GetPrivateProfileIntA("Display", "VSync", 1, s_path) != 0;
         /* 0 windowed, 1 borderless (what 1 has always meant), 2 fullscreen */
         s_fullscreen = (int)GetPrivateProfileIntA("Display", "Fullscreen", 0, s_path);
+        {
+            /* RecompLauncher's Big Picture mode (a controller, a TV): never a small window */
+            const char *mode = getenv("RECOMPLAUNCHER_MODE");
+            if (mode && !strcmp(mode, "bigpicture") && !s_fullscreen)
+                s_fullscreen = 1;
+        }
         if (s_fullscreen < 0 || s_fullscreen > 2)
             s_fullscreen = 1;
         if (i < 0 && !GetPrivateProfileIntA("Display", "Width", 0, s_path) && buffy_on_steam_deck()) {

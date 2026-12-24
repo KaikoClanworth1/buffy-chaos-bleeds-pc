@@ -336,6 +336,10 @@ void D3DDevice_Swap_0013A070(void)
     {
         void buffy_memory_frame(void);
         buffy_memory_frame();       /* (BUFFY_MEMSTATS: the heaps, every 10 s) */
+        {
+            void buffy_achievements_frame(void);
+            buffy_achievements_frame();     /* what is new in the save's level records */
+        }
     }
     pace_60hz();
     {
