@@ -1,0 +1,570 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "Buffy the Vampire Slayer: Chaos Bleeds",
+  "repo": "KaikoClanworth1/buffy-chaos-bleeds-pc",
+  "inputs": [
+    {
+      "id": "game",
+      "label": "Your Xbox disc image of Buffy the Vampire Slayer: Chaos Bleeds (.iso or .xiso), European or North American release",
+      "help": "The PlayStation 2 and GameCube versions won't work.",
+      "formats": [
+        {
+          "type": "file",
+          "extensions": [
+            "iso",
+            "xiso"
+          ]
+        }
+      ],
+      "check": {
+        "xdvdfs": "default.xbe"
+      },
+      "dumps": [
+        {
+          "name": "Europe",
+          "size": 7825162240,
+          "crc32": "2e4b8c85"
+        },
+        {
+          "name": "USA",
+          "size": 7825162240,
+          "crc32": "f7f20352"
+        }
+      ]
+    }
+  ],
+  "start": {
+    "program": [
+      "buffy_chaos_bleeds.exe"
+    ]
+  },
+  "prepare": {
+    "program": [
+      "Buffy Launcher.exe"
+    ],
+    "args": [
+      "--prepare",
+      "--game={input:game}"
+    ],
+    "label": "The game's files from your disc image",
+    "done": [
+      "{install}/buffy_setup.done"
+    ],
+    "keeps_copy": true,
+    "options": [
+      {
+        "id": "movies",
+        "label": "Convert the game's movies",
+        "note": "Downloads FFmpeg (about 150 MB) if this PC doesn't have it, and removes it afterwards. Without it the game skips its movies.",
+        "args": [
+          "--download-ffmpeg"
+        ]
+      }
+    ]
+  },
+  "config": [
+    {
+      "id": "main",
+      "format": "ini",
+      "file": [
+        {
+          "path": "{install}/buffy_settings.ini"
+        }
+      ],
+      "new": {
+        "Display/Fullscreen": "1"
+      }
+    }
+  ],
+  "saves": [
+    "{install}/SaveData"
+  ],
+  "android_saves": [
+    "{storage}/games/Buffy Chaos Bleeds/SaveData"
+  ],
+  "android_saves_shared": true,
+  "folders": {
+    "game": [
+      {
+        "path": "{install}"
+      }
+    ],
+    "logs": [
+      {
+        "path": "{install}"
+      }
+    ],
+    "mods": [
+      {
+        "path": "{install}/mods"
+      }
+    ],
+    "textures": [
+      {
+        "path": "{install}/textures_replacement"
+      }
+    ],
+    "captures": [
+      {
+        "path": "{install}/bug_reports"
+      }
+    ]
+  },
+  "settings": [
+    {
+      "id": "window",
+      "label": "Window",
+      "help": "Borderless is a window that covers the screen.",
+      "group": "Display",
+      "choices": [
+        {
+          "label": "Windowed",
+          "set": {
+            "Display/Fullscreen": "0"
+          }
+        },
+        {
+          "label": "Borderless",
+          "set": {
+            "Display/Fullscreen": "1"
+          }
+        },
+        {
+          "label": "Fullscreen",
+          "set": {
+            "Display/Fullscreen": "2"
+          }
+        }
+      ],
+      "defaults": {
+        "Display/Fullscreen": "0"
+      }
+    },
+    {
+      "id": "resolution",
+      "label": "Resolution",
+      "help": "The size the game is drawn at. Menus and movies stay 4:3.",
+      "group": "Display",
+      "choices": [
+        {
+          "label": "1080p",
+          "set": {
+            "Display/Width": "1920",
+            "Display/Height": "1080"
+          }
+        },
+        {
+          "label": "1440p",
+          "set": {
+            "Display/Width": "2560",
+            "Display/Height": "1440"
+          }
+        },
+        {
+          "label": "4K",
+          "set": {
+            "Display/Width": "3840",
+            "Display/Height": "2160"
+          }
+        },
+        {
+          "label": "720p",
+          "set": {
+            "Display/Width": "1280",
+            "Display/Height": "720"
+          }
+        },
+        {
+          "label": "640 × 480 (4:3)",
+          "set": {
+            "Display/Width": "640",
+            "Display/Height": "480"
+          }
+        },
+        {
+          "label": "1280 × 960 (4:3)",
+          "set": {
+            "Display/Width": "1280",
+            "Display/Height": "960"
+          }
+        },
+        {
+          "label": "1920 × 1440 (4:3)",
+          "set": {
+            "Display/Width": "1920",
+            "Display/Height": "1440"
+          }
+        },
+        {
+          "label": "2560 × 1920 (4:3)",
+          "set": {
+            "Display/Width": "2560",
+            "Display/Height": "1920"
+          }
+        }
+      ],
+      "defaults": {
+        "Display/Width": "1920",
+        "Display/Height": "1080"
+      }
+    },
+    {
+      "id": "widescreen",
+      "label": "Widescreen view",
+      "help": "Full shows more at the sides. Original keeps the 4:3 view and trims the top and bottom.",
+      "group": "Display",
+      "choices": [
+        {
+          "label": "Full 16:9",
+          "set": {
+            "Display/WidescreenWide": "1"
+          }
+        },
+        {
+          "label": "Original, zoomed",
+          "set": {
+            "Display/WidescreenWide": "0"
+          }
+        }
+      ],
+      "defaults": {
+        "Display/WidescreenWide": "1"
+      }
+    },
+    {
+      "id": "vsync",
+      "label": "VSync",
+      "help": "Waits for the screen, so the picture doesn't tear.",
+      "group": "Display",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "Display/VSync": "0"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "Display/VSync": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "Display/VSync": "1"
+      }
+    },
+    {
+      "id": "renderer",
+      "label": "Renderer",
+      "help": "Vulkan is recommended. Try Direct3D 11 if the picture is wrong or the game won't start.",
+      "group": "Display",
+      "choices": [
+        {
+          "label": "Vulkan",
+          "set": {
+            "Display/Renderer": "vulkan"
+          }
+        },
+        {
+          "label": "Direct3D 11",
+          "set": {
+            "Display/Renderer": "d3d11"
+          }
+        }
+      ],
+      "defaults": {
+        "Display/Renderer": "vulkan"
+      }
+    },
+    {
+      "id": "fps",
+      "label": "FPS limit",
+      "help": "The game itself runs at 60 at most, as on the Xbox. Above 60, the frames in between are drawn smoothly.",
+      "group": "Performance",
+      "choices": [
+        {
+          "label": "60",
+          "set": {
+            "Display/FpsLimit": "60"
+          }
+        },
+        {
+          "label": "30",
+          "set": {
+            "Display/FpsLimit": "30"
+          }
+        },
+        {
+          "label": "90",
+          "set": {
+            "Display/FpsLimit": "90"
+          }
+        },
+        {
+          "label": "120",
+          "set": {
+            "Display/FpsLimit": "120"
+          }
+        },
+        {
+          "label": "144",
+          "set": {
+            "Display/FpsLimit": "144"
+          }
+        },
+        {
+          "label": "165",
+          "set": {
+            "Display/FpsLimit": "165"
+          }
+        },
+        {
+          "label": "240",
+          "set": {
+            "Display/FpsLimit": "240"
+          }
+        },
+        {
+          "label": "360",
+          "set": {
+            "Display/FpsLimit": "360"
+          }
+        }
+      ],
+      "defaults": {
+        "Display/FpsLimit": "60"
+      }
+    },
+    {
+      "id": "showfps",
+      "label": "Show FPS",
+      "help": "A small frame rate counter in the corner.",
+      "group": "Performance",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "Display/ShowFps": "0"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "Display/ShowFps": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "Display/ShowFps": "0"
+      }
+    },
+    {
+      "id": "interp",
+      "label": "Frame interpolation",
+      "help": "Experimental: draws a frame in between at a 60 FPS limit.",
+      "group": "Performance",
+      "advanced": true,
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "Display/FrameInterpolation": "0"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "Display/FrameInterpolation": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "Display/FrameInterpolation": "0"
+      }
+    },
+    {
+      "id": "preload",
+      "label": "Preload game data",
+      "help": "Reads the game's files ahead of time, so play doesn't hitch on a slow disk.",
+      "group": "Performance",
+      "advanced": true,
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "Game/PreloadData": "0"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "Game/PreloadData": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "Game/PreloadData": "1"
+      }
+    },
+    {
+      "id": "overlay",
+      "label": "Debug overlay",
+      "help": "Frame times, the renderer in use and your graphics card.",
+      "group": "Performance",
+      "advanced": true,
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "Display/DebugOverlay": "0"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "Display/DebugOverlay": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "Display/DebugOverlay": "0"
+      }
+    },
+    {
+      "id": "language",
+      "label": "Language",
+      "help": "The game's text and menus. The North American release has English only.",
+      "group": "Game",
+      "choices": [
+        {
+          "label": "English",
+          "set": {
+            "Game/Language": "English"
+          }
+        },
+        {
+          "label": "Français",
+          "set": {
+            "Game/Language": "French"
+          }
+        },
+        {
+          "label": "Deutsch",
+          "set": {
+            "Game/Language": "German"
+          }
+        },
+        {
+          "label": "Español",
+          "set": {
+            "Game/Language": "Spanish"
+          }
+        }
+      ],
+      "defaults": {
+        "Game/Language": "English"
+      }
+    },
+    {
+      "id": "skipintro",
+      "label": "Skip intro movies",
+      "help": "Goes straight to the title screen.",
+      "group": "Game",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "Game/SkipIntroMovies": "0"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "Game/SkipIntroMovies": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "Game/SkipIntroMovies": "0"
+      }
+    },
+    {
+      "id": "invertx",
+      "label": "Invert camera left / right",
+      "help": "Flips the right stick's sideways direction.",
+      "group": "Game",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "Controls/InvertCameraX": "0"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "Controls/InvertCameraX": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "Controls/InvertCameraX": "0"
+      }
+    },
+    {
+      "id": "capture",
+      "label": "Capture button",
+      "help": "F4 or a click of the left stick saves a picture and a report of what the game is doing.",
+      "group": "Game",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "Debug/ReportButton": "0"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "Debug/ReportButton": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "Debug/ReportButton": "1"
+      }
+    }
+  ],
+  "actions": [
+    {
+      "id": "mods",
+      "label": "Open Mods Folder",
+      "help": "Each mod in a folder of its own. Tick them in Buffy Launcher.exe, on its Mods tab.",
+      "open": "mods"
+    },
+    {
+      "id": "textures",
+      "label": "Open Texture Packs Folder",
+      "help": "Replacement textures go in its load folder.",
+      "open": "textures"
+    },
+    {
+      "id": "captures",
+      "label": "Open Captures",
+      "help": "What F4 or the left stick saved.",
+      "open": "captures"
+    }
+  ],
+  "system": {
+    "windows": {
+      "version": "10"
+    },
+    "minimum": {
+      "os": "Windows 10 or 11, 64-bit",
+      "gpu": "A graphics card with Vulkan 1.3 or Direct3D 11",
+      "storage": "About 4 GB"
+    }
+  }
+}
