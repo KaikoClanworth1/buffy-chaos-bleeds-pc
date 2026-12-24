@@ -1,0 +1,3 @@
+Recomp Achievements (github.com/elripalda/RecompAchievements), commit 493eca8, as it is:
+its library (sdk/), with only the parts of rcheevos it builds without RetroAchievements.
+See LICENSE. Used by ../../src/buffy_achievements.c.
