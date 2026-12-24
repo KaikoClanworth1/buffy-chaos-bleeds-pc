@@ -134,7 +134,7 @@ void buffy_frame_rate_apply(void)
 {
     int buffy_settings_fps_limit(void);
     static LARGE_INTEGER freq, last;
-    static double avg_ms;                          /* recent frame time (wall clock) */
+    static double owed_ms;                         /* wall-clock time the game has not yet played */
     LARGE_INTEGER now;
     int buffy_settings_game_rate(void);
     int limit = buffy_settings_game_rate(), fps;
@@ -147,17 +147,38 @@ void buffy_frame_rate_apply(void)
         QueryPerformanceFrequency(&freq);
     QueryPerformanceCounter(&now);
     if (last.QuadPart) {
+        /* The game's time against the clock's. The last frame took `ms`, and
+         * the game moved on by the step the engine gave it (its multiplier /
+         * 60 s). What is left over is owed, and this frame's step pays it:
+         * a longer step when frames come slower than the limit, and after
+         * one long frame (a hitch) a few longer steps until the game has
+         * caught up -- a step is never over 1 / m_MinFrameRate. Sound plays
+         * by the clock, so a game that lost the time instead fell behind the
+         * voices of a cutscene, a little with every hitch (issue 9). Up to
+         * 4 ms either way is left alone: a frame's timing is not that exact,
+         * and an even step looks smoother than a precise one. A frame over
+         * 300 ms is loading, not play: its time is not owed. */
         double ms = (double)(now.QuadPart - last.QuadPart) * 1000.0 / (double)freq.QuadPart;
-        if (ms > 1000.0 / 20)
-            ms = 1000.0 / 20;                      /* a load stall: not a frame rate */
-        avg_ms = avg_ms ? avg_ms + (ms - avg_ms) * 0.125 : ms;
-        /* below the limit by more than 5%: the rate frames really come at */
-        if (avg_ms > 1000.0 / limit * 1.05)
-            fps = (int)(1000.0 / avg_ms + 0.5);
+        double want = 1000.0 / limit;
+        if (ms < 300.0)
+            owed_ms += ms - (double)MEMF(0x1B98C0) * 1000.0 / 60.0;
+        if (owed_ms > 300.0)
+            owed_ms = 300.0;                       /* (slower than the engine's slowest: it is lost) */
+        if (owed_ms < -20.0)
+            owed_ms = -20.0;
+        if (owed_ms > 4.0)
+            want += owed_ms - 4.0;
+        else if (owed_ms < -4.0)
+            want += owed_ms + 4.0;
+        if (want < 1000.0 / (limit * 1.1))
+            want = 1000.0 / (limit * 1.1);
+        fps = (int)(1000.0 / want + 0.5);
     }
     last = now;
     if (min && (uint32_t)fps < min)
         fps = (int)min;
+    if (fps < 1)
+        fps = 1;
     MEM32(EXBASEAPP_MAX_FRAME_RATE) = (uint32_t)fps;
     /* 60 Hz ticks owed by this frame (below) */
     s_tick_acc += 60.0 / fps;
@@ -168,6 +189,30 @@ void buffy_frame_rate_apply(void)
         s_tick_acc = 0;
     }
     if (getenv("BUFFY_FRAME_RATE_LOG")) {
+        /* how far the game's time is behind the wall clock: what the last
+         * frame's step was (m_GameFrameRateMul / 60 s) against how long it
+         * took. Sound plays by the wall clock, so in a cutscene this is how
+         * far the picture is behind the voices. (Stalls over 300 ms are
+         * loading, and not counted.) */
+        static double behind_ms;
+        static LARGE_INTEGER lf, lt;
+        static DWORD tb;
+        LARGE_INTEGER t;
+        if (!lf.QuadPart)
+            QueryPerformanceFrequency(&lf);
+        QueryPerformanceCounter(&t);
+        if (lt.QuadPart) {
+            double real = (double)(t.QuadPart - lt.QuadPart) * 1000.0 / (double)lf.QuadPart;
+            if (real < 300.0)
+                behind_ms += real - (double)MEMF(0x1B98C0) * 1000.0 / 60.0;
+        }
+        lt = t;
+        if (GetTickCount() - tb >= 5000) {
+            tb = GetTickCount();
+            fprintf(stderr, "[RATE] game time behind the clock: %.0f ms\n", behind_ms);
+        }
+    }
+    if (getenv("BUFFY_FRAME_RATE_LOG")) {
         /* the second's frames, frame counts (EXBaseStats) and monster ticks:
          * the last two 60 a second at any rate (ticks: per monster) */
         static DWORD t;
@@ -175,8 +220,8 @@ void buffy_frame_rate_apply(void)
         if (GetTickCount() - t >= 1000) {
             t = GetTickCount();
             static uint32_t last_count;
-            fprintf(stderr, "[RATE] limit %d, engine %d (frame %.2f ms, step x%.3f) | %u frames, %u frame counts (+%u), %u monster ticks\n",
-                    limit, fps, avg_ms, MEMF(0x1B98C0), s_frames_n, s_stats_n, MEM32(0x26EB90) - last_count, s_ticks_n);
+            fprintf(stderr, "[RATE] limit %d, engine %d (owed %.2f ms, step x%.3f) | %u frames, %u frame counts (+%u), %u monster ticks\n",
+                    limit, fps, owed_ms, MEMF(0x1B98C0), s_frames_n, s_stats_n, MEM32(0x26EB90) - last_count, s_ticks_n);
             last_count = MEM32(0x26EB90);
             s_frames_n = s_stats_n = s_ticks_n = 0;
         }
@@ -323,6 +368,20 @@ void D3DDevice_Swap_0013A070(void)
     {
         void buffy_native_present(void);
         buffy_native_present();             /* native mode: its frame to the window */
+    }
+    {
+        /* (testing) BUFFY_TEST_HITCH=<ms>:<every ms>: a frame that long, that often */
+        static int ms = -1, every;
+        static DWORD last;
+        if (ms < 0) {
+            const char *e = getenv("BUFFY_TEST_HITCH"), *c = e ? strchr(e, ':') : NULL;
+            ms = e ? atoi(e) : 0;
+            every = c ? atoi(c + 1) : 2000;
+        }
+        if (ms && GetTickCount() - last >= (DWORD)every) {
+            Sleep((DWORD)ms);
+            last = GetTickCount();
+        }
     }
     {
         /* BUFFY_TEST_STALL=<frame>: sleep 20 s there, to try the hang report */
