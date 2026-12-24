@@ -430,6 +430,8 @@ static DWORD WINAPI update_check_thread(LPVOID unused)
 
 static void update_check(int manual)
 {
+    if (launcher_managed())
+        return;
     if (InterlockedCompareExchange(&s_upd_busy, 1, 0))
         return;
     s_upd_manual = manual;
@@ -731,7 +733,7 @@ static DWORD WINAPI update_apply_thread(LPVOID p)
 
 static void update_apply(void)
 {
-    if (!s_upd.newer || s_busy)
+    if (!s_upd.newer || s_busy || launcher_managed())
         return;
     if (InterlockedCompareExchange(&s_upd_busy, 1, 0))
         return;
@@ -770,6 +772,16 @@ static void update_show(void)
     WCHAR t[256];
     if (s_upd_busy)
         return;
+    if (launcher_managed()) {
+        /* RecompLauncher installs every release into this folder itself */
+        swprintf_s(t, 256, L"Version %s. RecompLauncher keeps this up to date.", port_version());
+        set_text(ID_UPD_STATUS, t);
+        EnableWindow(ctl(ID_UPD_CHECK), FALSE);
+        EnableWindow(ctl(ID_UPD_APPLY), FALSE);
+        EnableWindow(ctl(ID_UPD_NOTES), FALSE);
+        EnableWindow(ctl(ID_UPD_AUTO), FALSE);
+        return;
+    }
     if (s_upd.newer)
         swprintf_s(t, 256, L"Version %s is available (you have %s).", s_upd.version, port_version());
     else if (s_upd.ok && s_upd.version[0])

@@ -221,10 +221,66 @@ static WCHAR *wdup(const WCHAR *s)
     return d;
 }
 
+/* RecompLauncher (recomplauncher.com) installs and updates this folder: it
+ * starts its programs with RECOMPLAUNCHER=1 and keeps a recompdata folder in
+ * it, which is how the launcher opened by hand there knows too. Then nothing
+ * here updates or changes the release's own files. */
+static int launcher_managed(void)
+{
+    static int managed = -1;
+    if (managed < 0) {
+        WCHAR v[8], p[MAX_PATH];
+        join(p, s_launcher_dir, L"recompdata");
+        managed = (GetEnvironmentVariableW(L"RECOMPLAUNCHER", v, 8) == 1 && v[0] == L'1')
+                  || GetFileAttributesW(p) != INVALID_FILE_ATTRIBUTES;
+    }
+    return managed;
+}
+
+/* --prepare (the setup step a launcher runs without a window): a line on
+ * standard output, in UTF-8. */
+static int s_cli_progress;
+static void out_line(const WCHAR *fmt, ...)
+{
+    WCHAR w[1200];
+    char u[3700];
+    va_list ap;
+    DWORD wr;
+    HANDLE o = GetStdHandle(STD_OUTPUT_HANDLE);
+    int n;
+    va_start(ap, fmt);
+    _vsnwprintf_s(w, 1200, _TRUNCATE, fmt, ap);
+    va_end(ap);
+    n = WideCharToMultiByte(CP_UTF8, 0, w, -1, u, (int)sizeof u - 2, NULL, NULL);
+    if (n <= 0 || !o || o == INVALID_HANDLE_VALUE)
+        return;
+    u[n - 1] = '\n';
+    WriteFile(o, u, (DWORD)n, &wr, NULL);
+}
+
 static void post_progress(int permille, const WCHAR *fmt, ...)
 {
     WCHAR buf[512];
     va_list ap;
+    if (s_cli_progress) {
+        /* "progress <0 to 1> <text>": a line for each new text, and for each
+         * percent under the same one */
+        static WCHAR text[512] = L"Working";
+        static int last = -1;
+        if (fmt) {
+            va_start(ap, fmt);
+            vswprintf_s(buf, 512, fmt, ap);
+            va_end(ap);
+            if (!wcscmp(buf, text) && permille / 10 == last / 10)
+                return;
+            wcscpy_s(text, 512, buf);
+        } else if (permille / 10 == last / 10) {
+            return;
+        }
+        last = permille;
+        out_line(L"progress %.3f %s", (permille < 0 ? 0 : permille > 999 ? 999 : permille) / 1000.0, text);
+        return;
+    }
     if (!fmt) {
         PostMessageW(s_wnd, WM_APP_PROGRESS, (WPARAM)permille, 0);
         return;
@@ -384,6 +440,8 @@ static int exe_has_icon(const WCHAR *exe)
 
 static void embed_game_icon(const WCHAR *game_dir)
 {
+    if (launcher_managed())
+        return;                     /* (the exe is the release's own file there) */
     static const int sizes[] = { 128, 64, 48, 32, 16 };
     enum { N = 5 };
     static uint32_t img[128 * 128];
@@ -726,13 +784,13 @@ static void ffmpeg_progress(int percent)
     post_progress(percent * 5, L"Downloading FFmpeg... %d%%", percent);
 }
 
-static DWORD WINAPI ffmpeg_download_thread(LPVOID unused)
+/* FFmpeg into the launcher's tools folder. 1 ok; else *msg says why. */
+static int ffmpeg_download(const WCHAR **msg)
 {
     WCHAR tools[MAX_PATH], zip[MAX_PATH], tmp[MAX_PATH], cmd[MAX_PATH * 3], err[256];
     WIN32_FIND_DATAW fd;
     HANDLE h, f;
     int ok;
-    (void)unused;
     join(tools, s_launcher_dir, L"tools");
     mkdirs(tools);
     join(zip, tools, L"ffmpeg-download.zip");
@@ -749,14 +807,14 @@ static DWORD WINAPI ffmpeg_download_thread(LPVOID unused)
     }
     if (!ok) {
         DeleteFileW(zip);
-        PostMessageW(s_wnd, WM_APP_DONE, 0, (LPARAM)wdup(L"FFmpeg could not be downloaded. Check the internet connection, "
-                                                          L"or put ffmpeg.exe in the launcher's tools folder."));
+        *msg = L"FFmpeg could not be downloaded. Check the internet connection, "
+               L"or put ffmpeg.exe in the launcher's tools folder.";
         return 0;
     }
     post_progress(500, L"Unpacking FFmpeg...");
     mkdirs(tmp);
     if (!unpack_zip(zip, tmp)) {
-        PostMessageW(s_wnd, WM_APP_DONE, 0, (LPARAM)wdup(L"The FFmpeg download could not be unpacked."));
+        *msg = L"The FFmpeg download could not be unpacked.";
         return 0;
     }
     /* ffmpeg-master-latest-win64-gpl\bin\ffmpeg.exe */
@@ -787,8 +845,16 @@ static DWORD WINAPI ffmpeg_download_thread(LPVOID unused)
         SHFileOperationW(&op);
     }
     join(tmp, tools, L"ffmpeg.exe");
-    PostMessageW(s_wnd, WM_APP_DONE, file_exists(tmp) ? 1 : 0,
-                 (LPARAM)wdup(file_exists(tmp) ? L"FFmpeg is ready." : L"The download did not contain ffmpeg.exe."));
+    *msg = file_exists(tmp) ? L"FFmpeg is ready." : L"The download did not contain ffmpeg.exe.";
+    return file_exists(tmp);
+}
+
+static DWORD WINAPI ffmpeg_download_thread(LPVOID unused)
+{
+    const WCHAR *msg = L"";
+    int ok = ffmpeg_download(&msg);
+    (void)unused;
+    PostMessageW(s_wnd, WM_APP_DONE, ok ? 1 : 0, (LPARAM)wdup(msg));
     return 0;
 }
 
@@ -802,6 +868,10 @@ typedef struct {
 static InstallJob s_job;
 static int s_install_ok;
 static WCHAR s_install_msg[1024];
+static int s_install_wrong;         /* it failed because of the disc image itself */
+/* Written when an install has finished, removed before one starts: with it,
+ * the game folder is whole (recomplauncher.json's prepare.done). */
+#define SETUP_DONE L"buffy_setup.done"
 
 static int copy_out(Disc *d, DiscFile *df, const WCHAR *target, uint8_t *buf, uint64_t *done, uint64_t total)
 {
@@ -980,7 +1050,7 @@ static int convert_movies(const WCHAR *target)
     mkdirs(outdir);
     h = FindFirstFileW(pat, &fd);
     do {
-        WCHAR name[MAX_PATH], src[MAX_PATH], dst[MAX_PATH], cmd[MAX_PATH * 4], *dot;
+        WCHAR name[MAX_PATH], src[MAX_PATH], dst[MAX_PATH], part[MAX_PATH], cmd[MAX_PATH * 4], *dot;
         if (s_cancel)
             break;
         wcscpy_s(name, MAX_PATH, fd.cFileName);
@@ -994,11 +1064,14 @@ static int convert_movies(const WCHAR *target)
         post_progress(900 + i * 100 / (n + 1), L"Converting the movies for PC playback (%d of %d)...", i, n);
         if (file_exists(dst))
             continue;
+        /* (under another name until it is whole: a conversion that was cut
+         * short must not leave half a movie the next run takes for done) */
+        swprintf_s(part, MAX_PATH, L"%s\\%s.part.mp4", outdir, name);
         swprintf_s(cmd, MAX_PATH * 4,
                    L"\"%s\" -hide_banner -loglevel error -y -i \"%s\" -c:v libx264 -preset medium -crf 18 "
-                   L"-pix_fmt yuv420p -c:a aac -b:a 192k -movflags +faststart \"%s\"", ff, src, dst);
-        if (run_hidden(ff, cmd, target) != 0) {
-            DeleteFileW(dst);
+                   L"-pix_fmt yuv420p -c:a aac -b:a 192k -movflags +faststart \"%s\"", ff, src, part);
+        if (run_hidden(ff, cmd, target) != 0 || !MoveFileExW(part, dst, MOVEFILE_REPLACE_EXISTING)) {
+            DeleteFileW(part);
             failed++;
         }
     } while (FindNextFileW(h, &fd));
@@ -1019,6 +1092,7 @@ static int install_run(InstallJob *job)
     WCHAR err[512];
 
     s_install_msg[0] = 0;
+    s_install_wrong = 1;            /* (until the disc has passed its checks) */
     post_progress(0, L"Reading the disc image...");
     if (!disc_open(&d, job->image, err, 512)) {
         wcscpy_s(s_install_msg, 1024, err);
@@ -1047,6 +1121,7 @@ static int install_run(InstallJob *job)
             return 0;
         }
     }
+    s_install_wrong = 0;
     if (!mkdirs(job->target)) {
         swprintf_s(s_install_msg, 1024, L"Could not create %s.", job->target);
         disc_close(&d);
@@ -1065,6 +1140,8 @@ static int install_run(InstallJob *job)
         wcscpy_s(s_install_msg, 1024, L"Out of memory.");
         return 0;
     }
+    join(err, job->target, SETUP_DONE);
+    DeleteFileW(err);
     for (i = 0; i < d.count && ok; i++) {
         post_progress((int)(done * 900 / (d.total ? d.total : 1)),
                       L"Copying the game from the disc image (%.1f of %.1f GB)...",
@@ -1091,7 +1168,103 @@ static int install_run(InstallJob *job)
                                       L" to copy beside them.");
         return 0;
     }
+    {
+        HANDLE f;
+        join(err, job->target, SETUP_DONE);
+        f = CreateFileW(err, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+        if (f != INVALID_HANDLE_VALUE)
+            CloseHandle(f);
+    }
     return 1;
+}
+
+/* How many of the game's movies have no converted .mp4 yet. */
+static int movies_missing(const WCHAR *target)
+{
+    WCHAR pat[MAX_PATH], dst[MAX_PATH], name[MAX_PATH], *dot;
+    WIN32_FIND_DATAW fd;
+    HANDLE h;
+    int n = 0;
+    swprintf_s(pat, MAX_PATH, L"%s\\Buffy\\Binary\\_bin_xb\\_Movies\\*.xmv", target);
+    h = FindFirstFileW(pat, &fd);
+    if (h == INVALID_HANDLE_VALUE)
+        return 0;
+    do {
+        wcscpy_s(name, MAX_PATH, fd.cFileName);
+        _wcslwr_s(name, MAX_PATH);
+        dot = wcsrchr(name, L'.');
+        if (dot)
+            *dot = 0;
+        swprintf_s(dst, MAX_PATH, L"%s\\Movies\\%s.mp4", target, name);
+        n += !file_exists(dst);
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+    return n;
+}
+
+/* --prepare [--game=<disc image>] [--download-ffmpeg]: the setup step, without
+ * a window, for a launcher that installed this release (recomplauncher.json).
+ * The game goes into this folder, beside the programs, as the Install tab
+ * does when it is pointed here. It can run again at any time: what is there
+ * already is kept, and with nothing left to do it says so and is done.
+ *   stdout: "progress <0 to 1> <text>" lines; "wrong-input game <why>" for a
+ *   disc image that is not the game; the reason last when it fails.
+ *   exit code: 0 done, 1 failed. */
+static int prepare_run(const WCHAR *image, int get_ffmpeg)
+{
+    WCHAR done[MAX_PATH], ff[MAX_PATH];
+    int installed, movies, fetched = 0;
+
+    s_cli_progress = 1;
+    wcscpy_s(s_game_dir, MAX_PATH, s_launcher_dir);
+    join(done, s_launcher_dir, SETUP_DONE);
+    installed = file_exists(done) && is_game_folder(s_launcher_dir);
+    movies = installed ? movies_missing(s_launcher_dir) : 1;
+    if (installed && !(movies && (get_ffmpeg || find_ffmpeg(ff)))) {
+        out_line(L"progress 1 Already built");
+        return 0;
+    }
+    if (!installed) {
+        if (!image || !image[0]) {
+            out_line(L"The game is not set up yet, and no disc image was given.");
+            out_line(L"Choose your Xbox disc image of the game (.iso or .xiso), then set it up again.");
+            return 1;
+        }
+        wcscpy_s(s_job.image, MAX_PATH, image);
+        wcscpy_s(s_job.target, MAX_PATH, s_launcher_dir);
+        s_job.movies = 0;
+        if (!install_run(&s_job)) {
+            if (s_install_wrong)
+                out_line(L"wrong-input game %s", s_install_msg);
+            out_line(L"%s", s_install_msg);
+            return 1;
+        }
+    }
+    /* The movies: converted when FFmpeg is on the PC, or the player asked
+     * for it to be downloaded. Without them the game skips its movies. */
+    if (get_ffmpeg && !find_ffmpeg(ff)) {
+        const WCHAR *msg = L"";
+        if (!ffmpeg_download(&msg)) {
+            out_line(L"The game is set up, but its movies are not: %s", msg);
+            return 1;
+        }
+        fetched = 1;
+    }
+    if (find_ffmpeg(ff)) {
+        s_install_msg[0] = 0;
+        convert_movies(s_launcher_dir);
+        if (s_install_msg[0])
+            out_line(L"%s", s_install_msg);
+        if (fetched) {
+            /* (150 MB that nothing needs again) */
+            join(ff, s_launcher_dir, L"tools\\ffmpeg.exe");
+            DeleteFileW(ff);
+            join(ff, s_launcher_dir, L"tools");
+            RemoveDirectoryW(ff);
+        }
+    }
+    out_line(L"progress 1 Ready to play");
+    return 0;
 }
 
 static DWORD WINAPI install_thread(LPVOID unused)
@@ -3047,6 +3220,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
 
     /* --update [--check]: update from GitHub without a window (tests); exit
      * code 0 updated / up to date, 2 an update is there (--check), 1 failed. */
+    if (argc >= 2 && !wcscmp(argv[1], L"--update") && launcher_managed()) {
+        fwprintf(stderr, L"RecompLauncher keeps this up to date: nothing was checked or changed\n");
+        return 0;
+    }
     if (argc >= 2 && !wcscmp(argv[1], L"--update")) {
         UpdateInfo u;
         update_check_run(&u);
@@ -3064,6 +3241,19 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
         return 0;
     }
 
+    /* --prepare [--game=<disc image>] [--download-ffmpeg]: set the game up
+     * in this folder without a window (a launcher's setup step). */
+    if (argc >= 2 && !wcscmp(argv[1], L"--prepare")) {
+        const WCHAR *image = L"";
+        int k, get_ffmpeg = 0;
+        for (k = 2; k < argc; k++) {
+            if (!wcsncmp(argv[k], L"--game=", 7))
+                image = argv[k] + 7;
+            else if (!wcscmp(argv[k], L"--download-ffmpeg"))
+                get_ffmpeg = 1;
+        }
+        return prepare_run(image, get_ffmpeg);
+    }
     /* --icon <folder>: give that folder's game exe its icon (tests). */
     if (argc >= 3 && !wcscmp(argv[1], L"--icon")) {
         WCHAR exe[MAX_PATH];
@@ -3137,7 +3327,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
         WCHAR t[128];
         swprintf_s(t, 128, L"Updated to version %s.", port_version());
         set_text(ID_UPD_STATUS, t);
-    } else if (IsDlgButtonChecked(s_wnd, ID_UPD_AUTO) == BST_CHECKED) {
+    } else if (IsDlgButtonChecked(s_wnd, ID_UPD_AUTO) == BST_CHECKED && !launcher_managed()) {
         update_check(0);
     }
     ShowWindow(s_wnd, show);
