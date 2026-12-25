@@ -130,8 +130,40 @@ static double s_tick_acc;
 static int s_ticks60 = 1;
 static unsigned s_frames_n, s_stats_n, s_ticks_n;   /* (BUFFY_FRAME_RATE_LOG: this second's) */
 
+/* (testing, BUFFY_SFX_LOG) The sound streams' states, printed when one changes:
+ * the start queue (head, tail, step) and each stream's state, key-on flag and
+ * start countdown. */
+int buffy_sfx_log(void);
+void buffy_trace_stamp(void);
+static void stream_watch(void)
+{
+    static uint32_t last[40];
+    uint32_t now[40], i, n = 0;
+    now[n++] = MEM32(0x27E544); now[n++] = MEM32(0x27E548); now[n++] = MEM32(0x1B9A40);
+    for (i = 0; i < 6; i++) {
+        uint32_t st = 0x278F30 + i * 0xB94;
+        now[n++] = MEM32(st + 0x20); now[n++] = MEM32(st + 0x78); now[n++] = MEM32(st + 0x6C); now[n++] = MEM32(st + 0x7C);
+    }
+    if (memcmp(now, last, n * 4)) {
+        memcpy(last, now, n * 4);
+        buffy_trace_stamp();
+        fprintf(stderr, "queue %u/%u step %u tick %d |", now[0], now[1], now[2], (int)MEM32(0x27E4FC));
+        for (i = 0; i < 6; i++)
+            fprintf(stderr, " s%u:%u,%u,%u,%u wait %d", i, now[3 + i * 4], now[4 + i * 4], now[5 + i * 4], now[6 + i * 4], (int)MEM32(0x278F30 + i * 0xB94 + 0x14));
+        fprintf(stderr, "\n");
+    }
+}
+
+unsigned long long buffy_frame_serial;         /* frames so far (for traces) */
 void buffy_frame_rate_apply(void)
 {
+    buffy_frame_serial++;
+    {
+        void buffy_audio_frame(void);
+        buffy_audio_frame();            /* streams hold while a frame runs long */
+    }
+    if (buffy_sfx_log())
+        stream_watch();
     int buffy_settings_fps_limit(void);
     static LARGE_INTEGER freq, last;
     static double owed_ms;                         /* wall-clock time the game has not yet played */

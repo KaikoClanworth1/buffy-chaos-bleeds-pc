@@ -57,6 +57,7 @@ extern uint32_t xbox_ContiguousAlloc(uint32_t size, uint32_t alignment);
 
 typedef struct {
     int      used, playing, looping, is3d;
+    int      polled;                    /* the game reads its cursor: a stream it refills */
     uint32_t obj;                       /* guest handle */
     uint32_t data, bytes;               /* sample data in game memory */
     uint32_t tag, channels, block, rate;
@@ -102,6 +103,10 @@ static float farg(int i)
     memcpy(&f, &v, 4);
     return f;
 }
+
+int buffy_sfx_log(void);
+void buffy_trace_stamp(void);
+#define VTRACE(v, ...) do { if ((v) && buffy_sfx_log()) { buffy_trace_stamp(); fprintf(stderr, "voice %d: ", (int)((v) - s_voice)); fprintf(stderr, __VA_ARGS__); fprintf(stderr, " from %08X\n", MEM32(g_esp)); } } while (0)
 
 static Voice *voice_of(uint32_t obj)
 {
@@ -210,14 +215,75 @@ static float db100_to_gain(int32_t v)
     return powf(10.0f, (float)v / 2000.0f);
 }
 
+/* ── streams hold while the game is stuck ──────────────────────────────
+ *
+ * The engine streams music and speech through looping buffers that it refills
+ * as the play cursor moves, a little each frame. The mixer runs on its own
+ * thread, so through a long frame (a load, a shader being built) the cursor
+ * went on over data the game had not replaced: old sound played again, the
+ * engine lost its place in the file, and a cutscene line ended seconds late
+ * or was cut off, with the next speaker talking over it. Measured in the
+ * cemetery's opening: frames up to 290 ms did no harm, 380 ms broke lines.
+ *
+ * So the game marks each frame here, and a stream (a looping voice whose
+ * cursor the game reads) stands still once the frame in progress has lasted
+ * STREAM_HOLD_MS. A frame over 300 ms is time the game does not make up
+ * (buffy_frame_rate_apply), so after one the streams stay held as long again
+ * as they ran on into it, and speech and picture lose the same time. */
+#define STREAM_HOLD_MS  250
+int buffy_sfx_log(void);
+void buffy_trace_stamp(void);
+static volatile LONGLONG s_beat_ms, s_hold_until_ms;
+static volatile LONG s_holds;
+
+static LONGLONG clock_ms(void)
+{
+    static LARGE_INTEGER f;
+    LARGE_INTEGER t;
+    if (!f.QuadPart)
+        QueryPerformanceFrequency(&f);
+    QueryPerformanceCounter(&t);
+    return (LONGLONG)(t.QuadPart * 1000 / f.QuadPart) + 1;
+}
+
+void buffy_audio_frame(void)            /* once a frame, from the game's thread */
+{
+    static int off = -1;
+    LONGLONG now = clock_ms(), was = s_beat_ms;
+    if (off < 0)
+        off = getenv("BUFFY_NO_STREAM_HOLD") != NULL;       /* (testing: as before) */
+    if (off)
+        return;
+    if (was && now - was > 300)
+        s_hold_until_ms = now + STREAM_HOLD_MS;
+    if (was && now - was > STREAM_HOLD_MS && buffy_sfx_log()) {
+        buffy_trace_stamp();
+        fprintf(stderr, "streams held through a %d ms frame (%ld so far)\n", (int)(now - was), (long)s_holds);
+    }
+    s_beat_ms = now;
+}
+
+static int streams_held(void)
+{
+    LONGLONG now, beat = s_beat_ms;
+    if (!beat)
+        return 0;
+    now = clock_ms();
+    return now - beat > STREAM_HOLD_MS || now < s_hold_until_ms;
+}
+
 static volatile LONG s_resyncs;
 static uint64_t s_mixed;
 
 static void mix(int16_t *out, int frames)
 {
     static float acc[2 * 4800];
-    int i, n;
+    int i, n, held = streams_held();
+    static int was_held;
 
+    if (held && !was_held)
+        s_holds++;
+    was_held = held;
     s_mixed += (uint64_t)frames;
     memset(acc, 0, sizeof(float) * 2 * frames);
     EnterCriticalSection(&s_lock);
@@ -228,6 +294,8 @@ static void mix(int16_t *out, int frames)
         float gain, gl, gr;
 
         if (!v->used || !v->playing || !v->data || !v->bytes)
+            continue;
+        if (held && v->looping && v->polled)
             continue;
         total = voice_frames(v, v->bytes);
         if (!total) { v->playing = 0; continue; }
@@ -646,11 +714,13 @@ void IDirectSound_CreateSoundBuffer_0014BA56(void)
 void IDirectSoundBuffer_SetBufferData_0014B2AC(void)
 {
     Voice *v = voice_of(arg(0));
+    VTRACE(v, "data %08X, %u bytes (%u Hz, %u ch, format %u)", arg(1), arg(2), v->rate, v->channels, v->tag);
     if (v) {
         EnterCriticalSection(&s_lock);
         v->data = arg(1);
         v->bytes = arg(2);
         v->pos = 0;
+        v->polled = 0;
         v->cache_block = -1;
         v->loop_start = v->loop_len = 0;
         if (!v->data || !v->bytes)
@@ -663,6 +733,7 @@ void IDirectSoundBuffer_SetBufferData_0014B2AC(void)
 void IDirectSoundBuffer_Play_0014A2D0(void)
 {
     Voice *v = voice_of(arg(0));
+    VTRACE(v, "play%s, %u bytes", (arg(3) & DSBPLAY_LOOPING) ? " looping" : "", v->bytes);
     if (buffy_coop_pass2_active())
         s_p2calls[2]++;
     if (v) {
@@ -679,6 +750,7 @@ void IDirectSoundBuffer_Stop_0014A2F4(void)
     if (buffy_coop_pass2_active())
         s_p2calls[3]++;
     Voice *v = voice_of(arg(0));
+    VTRACE(v, "stop at byte %u of %u", voice_bytes(v, (uint32_t)v->pos), v->bytes);
     if (v) v->playing = 0;
     ret_stdcall(0, 4);
 }
@@ -796,6 +868,7 @@ void IDirectSoundBuffer_GetCurrentPosition_0014A348(void)
     uint32_t play = arg(1), write = arg(2), bytes = 0;
     if (v) {
         EnterCriticalSection(&s_lock);
+        v->polled = 1;
         bytes = voice_bytes(v, (uint32_t)v->pos);
         LeaveCriticalSection(&s_lock);
     }
@@ -807,6 +880,7 @@ void IDirectSoundBuffer_GetCurrentPosition_0014A348(void)
 void IDirectSoundBuffer_SetCurrentPosition_0014A368(void)
 {
     Voice *v = voice_of(arg(0));
+    VTRACE(v, "seek to byte %u", arg(1));
     if (v) {
         EnterCriticalSection(&s_lock);
         v->pos = voice_frames(v, arg(1));
