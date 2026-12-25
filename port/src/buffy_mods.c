@@ -581,6 +581,10 @@ static void dump_player(int who, const char *why);
 static void mesh_dump(uint32_t geo, uint32_t skinid);
 static uint32_t model_geo(uint32_t hash);
 static void p2_swap_to(int row);
+/* (player 2 standing in as player 0: further down) */
+typedef struct { uint32_t p1, p2, h1, h2, map0, map1; int on; } AsP0;
+static void as_p0_enter(AsP0 *st);
+static void as_p0_leave(AsP0 *st);
 static void extra_refresh(int who);
 static void extra_set(int who, int e);
 static int extra_sound_row(int who, int row);
@@ -707,9 +711,14 @@ void XTrigger_PlayerStart_Init_0009F3A0(void)
 }
 
 /* char XItemHandler_Player::SwapCharacter(unsigned char n, char unload) -- wrapped. */
+static void story_swap_in_coop(void);
 void XItemHandler_Player_SwapCharacter_0007B200(void)
 {
     uint32_t p1 = MEM32(0x26DC54);
+    if (s_story_coop && !in_multiplayer() && MEM32(0x26DC58)) {
+        story_swap_in_coop();
+        return;
+    }
     if (s_always_willow && !in_multiplayer() && (!p1 || MEM32(p1 + 0x14C) == g_ecx)) {   /* player 1 only */
         if (getenv("BUFFY_MODS_LOG") && MEM8(g_esp + 4) != CHAR_WILLOW_1BASED)
             fprintf(stderr, "[MODS] level swaps to character %u; staying Willow\n", MEM8(g_esp + 4));
@@ -1984,6 +1993,48 @@ static void join_frame(void)
             }
         }
         {
+            /* BUFFY_TEST_STORY_SWAP=secs:row (testing): the story changes its
+             * character to `row`, asked for as a script run with player 2
+             * standing in asks it; BUFFY_TEST_P2_DROP=secs: player 2 drops
+             * out; BUFFY_TEST_P2_REJOIN=secs:row: and joins again. */
+            static int did_story, did_drop, did_rejoin;
+            const char *ss = getenv("BUFFY_TEST_STORY_SWAP"), *dr = getenv("BUFFY_TEST_P2_DROP");
+            const char *rj = getenv("BUFFY_TEST_P2_REJOIN");
+            if (ss && !did_story && strchr(ss, ':') && MEM32(0x26DC58) && GetTickCount() - t0 > (DWORD)atoi(ss) * 1000) {
+                AsP0 st;
+                uint32_t esp0 = g_esp, regs[4] = { g_eax, g_ebx, g_esi, g_edi };
+                did_story = 1;
+                dump_player(0, "before the story's swap");
+                dump_player(1, "before the story's swap");
+                as_p0_enter(&st);
+                g_esp -= 4; MEM32(g_esp) = 1;                                    /* unload */
+                g_esp -= 4; MEM32(g_esp) = (uint32_t)atoi(strchr(ss, ':') + 1) + 1;
+                g_esp -= 4; MEM32(g_esp) = 0;
+                g_ecx = MEM32(MEM32(0x26DC54) + 0x14C);                          /* "the player" */
+                XItemHandler_Player_SwapCharacter_0007B200();
+                g_esp = esp0;
+                as_p0_leave(&st);
+                g_eax = regs[0]; g_ebx = regs[1]; g_esi = regs[2]; g_edi = regs[3];
+                dump_player(0, "after the story's swap");
+                dump_player(1, "after the story's swap");
+                fprintf(stderr, "[MODS] (test) story swap: player 1 is character %d, player 2 is character %d\n",
+                        (int)MEM32(MEM32(0x26DC54) + 0x16C), (int)MEM32(MEM32(0x26DC58) + 0x16C));
+            }
+            if (dr && !did_drop && MEM32(0x26DC58) && GetTickCount() - t0 > (DWORD)atoi(dr) * 1000) {
+                did_drop = 1;
+                coop_drop_out();
+            }
+            if (rj && did_drop && !did_rejoin && strchr(rj, ':') && !MEM32(0x26DC58) && s_trig
+                    && GetTickCount() - t0 > (DWORD)atoi(rj) * 1000) {
+                did_rejoin = 1;
+                s_join_who = 1;
+                s_join_change = 0;
+                s_join_extra = -1;
+                join_finish(atoi(strchr(rj, ':') + 1));
+                fprintf(stderr, "[MODS] (test) player 2 joined again: %08X\n", MEM32(0x26DC58));
+            }
+        }
+        {
             /* BUFFY_TEST_P2_SWAP=secs:row[,secs:row...] (testing): player 2 becomes that character */
             static int step2;
             const char *s2 = getenv("BUFFY_TEST_P2_SWAP");
@@ -2336,8 +2387,8 @@ void XItemHandler_Player_DoUpdate_0007C5C0_orig(void);
  * swapped to match, so player 2 still reads their own controller --
  * everything they do uses their own character, inventory and pad. It is all
  * put back afterwards. */
-typedef struct { uint32_t p1, p2, h1, h2, map0, map1; int on; } AsP0;
 static uint32_t s_asp0_p2;                 /* player 2's item while their update runs as player 0 */
+static AsP0    *s_asp0_cur;                /* ...and the swap in force then (as_p0_enter's) */
 static int      s_p2_respawn_due;          /* player 2 is to come back once their update is over */
 static void p2_respawn_now(void);
 
@@ -2372,6 +2423,7 @@ static void as_p0_enter(AsP0 *st)
     MEM32(gp + PAD_MAP + 4) = st->map0;
     st->on = 1;
     s_asp0_p2 = st->p2;
+    s_asp0_cur = st;
 }
 
 static void as_p0_leave(AsP0 *st)
@@ -2393,6 +2445,51 @@ static void as_p0_leave(AsP0 *st)
     }
     st->on = 0;
     s_asp0_p2 = 0;
+    s_asp0_cur = NULL;
+}
+
+/* The story changing who the player is (SwapCharacter from the level's own
+ * script: the first level goes from Buffy to Willow and back), with a second
+ * player in the game. The story's character is player 1 -- also when the
+ * script that asks is being run with player 2 standing in as "the player"
+ * because they were the nearer one (run_as_nearest). Then the swap used to
+ * land on player 2: they became the story's character, and player 1 was left
+ * as the old one, whose model the swap had just unloaded (a report: "the
+ * second player became the main character and I got stuck as Willow who was
+ * invisible"). So for the swap the stand-in is undone and player 1's handler
+ * takes it; and the old model file is kept when player 2 is someone in it.
+ * (The port's own changes of character call the original directly.)
+ * BUFFY_COOP_NO_SWAPFIX=1 (testing): as it was. */
+static void story_swap_in_coop(void)
+{
+    AsP0 *st = s_asp0_cur;
+    uint32_t h = g_ecx, p1, p2, eax;
+    int redo = 0;
+    if (getenv("BUFFY_COOP_NO_SWAPFIX")) {
+        XItemHandler_Player_SwapCharacter_0007B200_orig();
+        return;
+    }
+    if (st && st->on && (h == st->h2 || h == st->h1)) {
+        as_p0_leave(st);                                  /* the slots as they really are */
+        redo = 1;
+        if (h == st->h2) {
+            fprintf(stderr, "[MODS] co-op: the story's change of character goes to player 1 (player 2 was standing in)\n");
+            h = st->h1;
+        }
+    }
+    p1 = MEM32(0x26DC54);
+    p2 = MEM32(0x26DC58);
+    if (p1 && p2 && h == MEM32(p1 + 0x14C) && MEM32(g_esp + 8)
+            && model_of_row((int)MEM32(p2 + 0x16C)) == model_of_row((int)MEM32(p1 + 0x16C)))
+        MEM32(g_esp + 8) = 0;                             /* (player 2 is drawn from that file) */
+    g_ecx = h;
+    XItemHandler_Player_SwapCharacter_0007B200_orig();
+    eax = g_eax;
+    extra_refresh(0);
+    extra_refresh(1);
+    if (redo)
+        as_p0_enter(st);
+    g_eax = eax;
 }
 
 void XItemHandler_Player_DoUpdate_0007C5C0(void)
@@ -4569,6 +4666,15 @@ void XItemHandler_Player_ApplyHit_00082E00(void)
 {
     uint32_t h = g_ecx, me = MEM32(h + 4), by = MEM32(g_esp + 4);
     uint32_t p1 = MEM32(0x26DC54), p2 = MEM32(0x26DC58);
+    if (s_story_coop && p2 && by && by != p1 && by != p2) {
+        /* A spell: the attacker is the spell's own item, and who cast it is
+         * the hit's second word and the item's +0xC (XMagic::CreateMagic,
+         * 0x59550, sets both from its caster). Without this a player's
+         * magic hurt the other player with Friendly Fire off (a report). */
+        uint32_t caster = MEM32(g_esp + 8);
+        if ((caster == p1 || caster == p2) && xbox_GuestReadable(by, 0x10) && MEM32(by + 0xC) == caster)
+            by = caster;
+    }
     if (s_story_coop && p2 && by && me && by != me && (by == p1 || by == p2) && (me == p1 || me == p2)
             && !in_multiplayer()) {
         if (getenv("BUFFY_MODS_LOG"))
@@ -4646,7 +4752,13 @@ void XHudScriptWnd_Draw_0004FEA0_orig(void);
  * (object +0x10 bit 0, which the scene's draw checks), then put back. The
  * script's objects are a list linked through object +4 (next node at +0,
  * previous at +4), walked from one of the page's objects. */
+/* (the model's number is the file's own: the North American release's text
+ * file has two fewer before it, and there the frames were left showing) */
+#ifdef BUFFY_RELEASE_USA
+#define MODEL_BAR_FRAME 0x82000111u
+#else
 #define MODEL_BAR_FRAME 0x82000113u
+#endif
 
 void XHudScriptWnd_Draw_0004FEA0_orig(void);
 void XHudScriptWnd_Draw_0004FEA0(void)
@@ -4669,18 +4781,33 @@ void XHudScriptWnd_Draw_0004FEA0(void)
         g_esp += 4;                                       /* ret */
         return;
     }
-    if (wnd == s_hidden_wnd && (s_p2_pause || s_coop_page || wnd == s_pc_wnd) && s_hidden_n) {
+    /* The objects were noted when the page added its lines. A window at the
+     * same address is not always that page still: the page closes, and what
+     * is made next can be given its memory while the flags above still
+     * stand (a report: the game closed here after Friendly Fire was switched
+     * on -- an object's link read 0x3F800000, a float). So: only for a
+     * window that is still such a page, from an object that is still
+     * memory, and no further than the list holds together -- each node's
+     * neighbour must link back to it. */
+    if (wnd == s_hidden_wnd && (s_p2_pause || s_coop_page || wnd == s_pc_wnd) && s_hidden_n
+            && (MEM32(wnd + 0x174) == OPTIONS_PAGE || MEM32(wnd + 0x174) == OPTIONS_PAGE_FE
+                || MEM32(wnd + 0x174) == MAIN_MENU_PAGE)
+            && xbox_GuestReadable(s_hidden[0], 0x28)) {
         uint32_t start = s_hidden[0] + 4;
         int dir;
         for (dir = 0; dir < 2; dir++) {
-            uint32_t node = dir ? MEM32(start + 4) : start;
+            uint32_t node = dir ? MEM32(start + 4) : start, from = start;
             int guard = 0;
             while (node && guard++ < 256 && n < 8) {
                 uint32_t an = node - 4;
-                if (getenv("BUFFY_MENU_LOG") && wnd == s_pc_wnd) {
+                if (node < 0x10000u || !xbox_GuestReadable(an, 0x28)
+                        || (node != start && MEM32(node + (dir ? 0 : 4)) != from))
+                    break;                              /* not the page's list (any more) */
+                from = node;
+                if (getenv("BUFFY_MENU_LOG")) {
                     static int shown;
                     if (shown++ < 60)
-                        fprintf(stderr, "[MENU] pc page object %08X model %08X flags %02X\n", an, MEM32(an + 0x24), MEM8(an + 0x10));
+                        fprintf(stderr, "[MENU] page object %08X model %08X flags %02X\n", an, MEM32(an + 0x24), MEM8(an + 0x10));
                 }
                 if (MEM32(an + 0x24) == MODEL_BAR_FRAME && (MEM8(an + 0x10) & 1)) {
                     MEM8(an + 0x10) &= (uint8_t)~1u;
@@ -4690,9 +4817,9 @@ void XHudScriptWnd_Draw_0004FEA0(void)
             }
         }
     }
-    if (wnd == s_hide_wnd && s_p2_pause)
+    if (wnd == s_hide_wnd && s_p2_pause && MEM32(wnd + 0x174) == PAUSE_PAGE)
         for (i = 0; i < s_hide_n && n < 8; i++)
-            if (MEM8(s_hide[i] + 0x10) & 1) {
+            if (xbox_GuestReadable(s_hide[i], 0x28) && (MEM8(s_hide[i] + 0x10) & 1)) {
                 MEM8(s_hide[i] + 0x10) &= (uint8_t)~1u;
                 hid[n++] = s_hide[i];
             }
