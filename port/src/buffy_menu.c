@@ -7,7 +7,8 @@
  *                  Display (windowed, borderless, fullscreen), FPS Limit,
  *                  Overlay (off, FPS, debug) and Language, each changed
  *                  with Left / Right / A.
- *   Main menu:     Exit -- after Extras.
+ *   Main menu:     Exit -- after Extras; "By Kaiko Clanworth" in the
+ *                  bottom right corner (a line that cannot be selected).
  *
  * The menus are HUD scripts: each line is an XHudScriptButton the script
  * builds through XHudScriptWnd::AddButton(template). A button's place on the
@@ -50,7 +51,7 @@ uint32_t xbox_ContiguousAllocatedBytes(void);
 #define TYPE_MUSIC_VOL  0x46000085u
 #define LABEL_EXTRAS    0x450004D7u        /* main menu "Extras" */
 
-enum { E_RESOLUTION, E_VSYNC, E_FULLSCREEN, E_EXIT, E_COOP, E_P1CHANGE, E_PCSET, E_PCSIXTH, E_COUNT };
+enum { E_RESOLUTION, E_VSYNC, E_FULLSCREEN, E_EXIT, E_COOP, E_P1CHANGE, E_PCSET, E_PCSIXTH, E_CREDIT, E_COUNT };
 #define TYPE_OURS(e)    (0x46FF0001u + (uint32_t)(e))
 
 #define PAD_LEFT   0x40u
@@ -70,6 +71,10 @@ static uint32_t s_tmpl;     /* guest scratch for a button template */
 static void gothic(uint32_t btn);
 static uint32_t s_coop_wnd; /* the pause page that has the Co-op line */
 static int s_last_line = 4; /* the lowest line added to it (E_COOP / E_P1CHANGE) */
+#define CREDIT_DX     1.05f              /* the credit line, from the Extras line (the book scene's units): */
+#define CREDIT_DY     (-0.76f)           /* the screen's bottom right corner, under the button hints */
+#define CREDIT_SCALE  0.55f              /* its lettering's size, of a menu line's */
+static float s_credit_scale = CREDIT_SCALE;
 
 /* ── calling guest code ──────────────────────────────────────────────── */
 
@@ -121,6 +126,7 @@ static void label_for(int e, wchar_t *out, size_t n)
     case E_COOP:       swprintf(out, n, L"Co-op"); break;
     case E_P1CHANGE:   swprintf(out, n, L"Change Character"); break;
     case E_PCSET:      swprintf(out, n, L"PC Settings"); break;
+    case E_CREDIT:     swprintf(out, n, L"By Kaiko Clanworth"); break;
     case E_PCSIXTH: {
         void buffy_pc_line_text(int line, wchar_t *out, size_t n);
         buffy_pc_line_text(5, out, n);
@@ -167,6 +173,15 @@ static void sync_anim(Entry *en)
     fset(a + 0x9C, fget(s + 0x9C) + en->dx);
     fset(a + 0xA0, fget(s + 0xA0) + en->dy);
     fset(a + 0xA4, fget(s + 0xA4) + en->dz);
+    if (en == &s_e[E_CREDIT]) {
+        /* smaller lettering: the text is fitted to the line's box, which is
+         * its model's by the placement's scale (+0xCC x, y, z; flags +0x68
+         * bit 1 "scaled") */
+        MEM8(a + 0x68) |= 3;
+        fset(a + 0xCC, fget(a + 0xCC) * s_credit_scale);
+        fset(a + 0xD0, fget(a + 0xD0) * s_credit_scale);
+        fset(a + 0xD4, fget(a + 0xD4) * s_credit_scale);
+    }
 }
 
 /* ── adding the lines ────────────────────────────────────────────────── */
@@ -195,6 +210,16 @@ static void add_entry(uint32_t wnd, uint32_t src_tmpl, uint32_t prev_anim, int e
     if (e == E_COOP || e == E_P1CHANGE)
         en->dx = en->dz = 0.0f;   /* straight down: the pause page's line models have their own origins,
                                      so their step sideways is not a slant to follow */
+    if (e == E_CREDIT) {
+        /* the bottom right corner of the screen, from the Extras line (the
+         * book scene's units; BUFFY_CREDIT_POS=dx,dy,dz,scale for testing) */
+        en->dx = CREDIT_DX;
+        en->dy = CREDIT_DY;
+        en->dz = 0.0f;
+        s_credit_scale = CREDIT_SCALE;
+        if (getenv("BUFFY_CREDIT_POS"))
+            sscanf(getenv("BUFFY_CREDIT_POS"), "%f,%f,%f,%f", &en->dx, &en->dy, &en->dz, &s_credit_scale);
+    }
     sync_anim(en);
 
     for (i = 0; i < BTN_SIZE; i += 4)
@@ -229,6 +254,23 @@ static void add_entry(uint32_t wnd, uint32_t src_tmpl, uint32_t prev_anim, int e
         MEM32(s_tmpl + 0x6C) = MEM32(wnd + 0x174) == 0x040000F5u ? 0x0400011Cu : MEM32(wnd + 0x174);
     }
 
+    if (e == E_CREDIT) {
+        /* a line that reacts to no pad button cannot be selected: AddButton
+         * keeps it in the window's other list (+0x1A0 count, +0x1A4 array) */
+        MEM32(s_tmpl + 0x78) = 0;
+        MEM32(s_tmpl + 0x7C) = 0;
+        MEM32(s_tmpl + 0x80) = 0;
+        n = MEM32(wnd + 0x1A0);
+        call_this1(XHudScriptWnd_AddButton_00051590_orig, wnd, s_tmpl);
+        if (MEM32(wnd + 0x1A0) != n + 1)
+            return;
+        btn = MEM32(MEM32(wnd + 0x1A4) + n * 4);
+        set_label(e, btn);
+        if (getenv("BUFFY_MENU_LOG"))
+            fprintf(stderr, "[MENU] credit line %08X (offset %.3f %.3f %.3f, scale %.2f, text %08X)\n", btn, en->dx, en->dy,
+                    en->dz, s_credit_scale, MEM32(btn + 0x90));
+        return;
+    }
     n = MEM32(wnd + 0x190);
     call_this1(XHudScriptWnd_AddButton_00051590_orig, wnd, s_tmpl);
     if (MEM32(wnd + 0x190) != n + 1)
@@ -554,6 +596,8 @@ void XHudScriptWnd_AddButton_00051590(void)
             } else {
                 void buffy_input_menu_ready(void);
                 add_entry(wnd, src, prev, E_EXIT, 1.0f, 1);   /* no jump: we handle A */
+                if (!getenv("BUFFY_NO_CREDIT"))
+                    add_entry(wnd, src, prev, E_CREDIT, 0.0f, 1);
                 buffy_input_menu_ready();
             }
         }
