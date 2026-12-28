@@ -53,6 +53,7 @@ extern uint32_t xbox_ContiguousAlloc(uint32_t size, uint32_t alignment);
 #define DSBSTATUS_PLAYING  0x00000001
 #define DSBSTATUS_LOOPING  0x00000004
 #define DSBPLAY_LOOPING    0x00000001
+#define DSBPLAY_FROMSTART  0x00000002
 #define DSBCAPS_CTRL3D     0x00000010
 
 typedef struct {
@@ -275,6 +276,9 @@ static int streams_held(void)
 static volatile LONG s_resyncs;
 static uint64_t s_mixed;
 
+static FILE *vtrack_file;
+static int vtrack_init, vtrack;
+static int16_t vtrack_buf[4800];
 static void mix(int16_t *out, int frames)
 {
     static float acc[2 * 4800];
@@ -320,6 +324,12 @@ static void mix(int16_t *out, int frames)
             gl = gain * att * (pan > 0 ? 1.0f - pan * 0.7f : 1.0f);
             gr = gain * att * (pan < 0 ? 1.0f + pan * 0.7f : 1.0f);
         }
+        /* (testing) BUFFY_AUDIO_VOICES=<file>: each speech stream's own samples, before its volume */
+        {
+            if (!vtrack_init) { const char *w = getenv("BUFFY_AUDIO_VOICES"); vtrack_init = 1; if (w) vtrack_file = fopen(w, "wb"); }
+            vtrack = vtrack_file && v->looping && v->bytes == 36864;
+            if (vtrack) memset(vtrack_buf, 0, sizeof(int16_t) * frames);
+        }
         for (i = 0; i < frames; i++) {
             uint32_t f = (uint32_t)v->pos;
             float l, r;
@@ -349,9 +359,15 @@ static void mix(int16_t *out, int frames)
                     r += (r1 - r) * fr;
                 }
             }
+            if (vtrack) vtrack_buf[i] = (int16_t)(l * 32767.0f);
             acc[i * 2] += l * gl;
             acc[i * 2 + 1] += r * gr;
             v->pos += step;
+        }
+        if (vtrack) {
+            uint32_t rec[3] = { (uint32_t)(s_mixed - (uint64_t)frames), (uint32_t)n, (uint32_t)frames };
+            int32_t extra[2] = { v->volume, (int32_t)v->pos };
+            fwrite(rec, 4, 3, vtrack_file); fwrite(extra, 4, 2, vtrack_file); fwrite(vtrack_buf, 2, (size_t)frames, vtrack_file);
         }
     }
     LeaveCriticalSection(&s_lock);
@@ -739,6 +755,15 @@ void IDirectSoundBuffer_Play_0014A2D0(void)
     if (v) {
         EnterCriticalSection(&s_lock);
         v->looping = (arg(3) & DSBPLAY_LOOPING) != 0;
+        /* DSBPLAY_FROMSTART: play from the buffer's first byte. The engine
+         * starts every streamed line this way (psiStreamPlay) and writes the
+         * line from byte 0; un-pausing (psiSampleUnPause) leaves the flag
+         * out and carries on. Without it a stream's buffer went on from where
+         * its last line had stopped: the new line began up to 3 s late after
+         * a stretch of silence, or lost its first words, while the cutscene
+         * went on -- voices behind the picture and over each other (issue 9). */
+        if (arg(3) & DSBPLAY_FROMSTART)
+            v->pos = 0;
         v->playing = v->data && v->bytes;
         LeaveCriticalSection(&s_lock);
     }

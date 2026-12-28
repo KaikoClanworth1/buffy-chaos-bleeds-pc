@@ -125,7 +125,7 @@ On player 1's **Co-op** page:
 
 - **Screens**: *Two Windows*, *Split Screen* or *One Screen*. You can switch at any time. With two windows, drag player 2's window to another monitor or TV.
 - **Friendly Fire**: whether the players can hurt each other.
-- **Shared Inventory**: keys and items picked up by either player go into both inventories. Each player still selects their own item, and keeps their own spells and weapons.
+- **Shared Inventory**: keys and items picked up by either player go into both inventories. Each player still selects their own item. A character's own weapon and Willow's spells stay their own. Picked-up weapons such as the shovel are shared too, so one that breaks or is knocked out of a player's hands is gone for both. Switch this off to give each player their own items.
 - **Back Brings Player 2**: whether player 2's **Back** button teleports them.
 - **Player 2 Respawn**: how long before player 2 gets back up.
 - **Drop Out Player 2**: removes player 2 from the game.
